@@ -10,7 +10,8 @@
 //! strain check read more than 0.5, so the rest is held there and only that last bit of
 //! crush leaves the plateau.
 //!
-//! The legacy symplectic Euler solver remains the default, so the cube CSV stays byte-identical.
+//! The beam kick is explicit, so `Sim` keeps the Gershgorin step limit. The legacy symplectic
+//! Euler solver remains the default, so the cube CSV stays byte-identical.
 
 use crate::solver::{Solver, State};
 use crate::vec3::Vec3;
@@ -130,12 +131,6 @@ impl RapierSoftSolver {
 }
 
 impl Solver for RapierSoftSolver {
-    /// The edge constraints are implicit in Rapier's solver, so a stiff beam does not
-    /// force the explicit Gershgorin step limit.
-    fn explicit_beams(&self) -> bool {
-        false
-    }
-
     fn handles_contact(&self) -> bool {
         true
     }
@@ -144,8 +139,8 @@ impl Solver for RapierSoftSolver {
         true
     }
 
-    /// Rapier keeps each edge rest length. `Sim::apply_unload` would change `Beam::rest` and
-    /// the next step's copy from Rapier would put the old length back.
+    /// Unload hysteresis is refused. Rests live on `Beam`, so a shift would persist, but this
+    /// solver does not implement that rule.
     fn handles_unload(&self) -> bool {
         false
     }

@@ -111,7 +111,8 @@ gravity 0 for 0.2 s:
 | B, same car | 0.05 ms | +8.0% | −11.3% | +20.0% (601 m/s²) |
 
 Delta-v and static crush are inside 20% on both cars, at both steps. Halving the step
-changes those errors by under 0.1 percentage point, and the peak does not rise. The
+changes those errors by under 0.1 percentage point. The peak moves by 1 m/s² on A
+(560 to 561) and by 2.5 m/s² on B (604 to 601). The
 frozen Stage 6 margins are tighter than 20% on delta-v (6%) and peak (18%), so the
 report still prints `pulse: FAIL`: A on delta-v, B on delta-v and peak. Duration and
 OLC are inside their frozen margins on both cars. `tests/stage6_rapier.rs` remeasures

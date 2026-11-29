@@ -158,10 +158,17 @@ fn rapier_car_drives_then_a_wall_stops_it() {
     assert!(peak > 1.0, "full throttle for 2 s only reached {peak} m/s");
 
     let wall = body("scenarios/validation_wall.bsn");
+    // The crush beams are explicit now, so this uses the same 0.1 ms step as the pulse
+    // runs. The drive above stays at 1 ms: `car_basic` is soft enough for that step.
     let mut crash = World::load_car(
         Config {
+            duration: 0.2,
+            dt: 0.001,
+            substeps: 10,
             gravity: 0.0,
-            ..cfg
+            tilt: false,
+            drop_height: 0.0,
+            ..Config::default()
         },
         &wall,
         Backend::Rapier,
@@ -170,7 +177,7 @@ fn rapier_car_drives_then_a_wall_stops_it() {
     .unwrap();
     let before = group_gap(&crash.sim, &wall, "rear", "front");
     let v0 = crash.observe().speed_mps;
-    for _ in 0..20 {
+    for _ in 0..200 {
         crash.step(Action::coast()).expect("crash stays finite");
     }
     let after_speed = crash.observe().speed_mps;
@@ -405,8 +412,8 @@ velocity b -5 0 0
     for (rest, force) in [(rest_a, force_a), (rest_b, force_b)] {
         let err = (force - plateau).abs() / plateau.abs();
         assert!(
-            err < 0.2,
-            "force {force} at rest {rest} is not near the plateau {plateau} (err {err})"
+            err < 0.01,
+            "force {force} at rest {rest} is not within 1% of the plateau {plateau} (err {err})"
         );
     }
 }
@@ -445,10 +452,9 @@ beam 0 1 m
     crash_sim::Sim::from_body(step_cfg(), &parse(text).unwrap()).expect("legacy accepts unload");
 }
 
-/// The Accent's static crush must come from the beams, not from Rapier's plastic-strain cap
-/// (`edge_plastic_max` 0.95 stops a rest length at 5% of its start). Also record how far a
-/// node is left inside a plane after the wheel-axis correction, which `finish_contacts` does
-/// not project back out.
+/// The Accent's static crush must come from the beams. A rest ratio near 0.05 would mean a
+/// beam had been stopped by an old plastic-strain cap. `finish_contacts` also projects a node
+/// the wheel-axis correction left inside a plane back out, so none should stay 2 mm inside.
 #[test]
 fn rapier_accent_crush_is_not_pinned_at_the_plastic_cap() {
     let cfg = Config {
