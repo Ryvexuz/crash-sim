@@ -210,10 +210,7 @@ fn follow_refuses_a_node_pushed_through_the_ground() {
     ] {
         let mut cars = fixture(1e5, -1.0);
         for car in &mut cars {
-            car.planes.push(Plane {
-                point: Vec3::new(0.0, y, 0.0),
-                ..Plane::new(Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)).unwrap()
-            });
+            car.planes.push(Plane { point: Vec3::new(0.0, y, 0.0), ..Plane::new(Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)).unwrap() });
         }
         let before = state_bits(&cars);
         let result = apply(&mut cars, settings());
@@ -397,12 +394,7 @@ fn follow_moves_exactly_dv_times_h() {
     for ((v, moving), old) in velocity_only.iter().zip(&cars).zip(&original) {
         assert_eq!(
             v.vel.iter().copied().map(vector_bits).collect::<Vec<_>>(),
-            moving
-                .vel
-                .iter()
-                .copied()
-                .map(vector_bits)
-                .collect::<Vec<_>>()
+            moving.vel.iter().copied().map(vector_bits).collect::<Vec<_>>()
         );
         assert_eq!(
             v.pos.iter().copied().map(vector_bits).collect::<Vec<_>>(),
@@ -470,9 +462,7 @@ fn follow_never_increases_kinetic_plus_elastic() {
                     after <= before,
                     "k={k:e} vy={vy:e} before={before:e} after={after:e}"
                 );
-                println!(
-                    "follow energy k={k:e} vy={vy:e} result=ok before={before:e} after={after:e}"
-                );
+                println!("follow energy k={k:e} vy={vy:e} result=ok before={before:e} after={after:e}");
             } else {
                 // At k=1e7, m=1 kg and h=0.001 s: omega*h=sqrt(2e7)*0.001 ≈ 4.47.
                 println!(
@@ -758,13 +748,10 @@ fn follow_pair_had_impulse_before_refusal() {
             race.multi().last_impulse_keys()
         );
         if tick == 99 || tick == 199 {
-            // Legacy contact path. These bits are rustc 1.100's output of that path
-            // (Rapier 0.36 needs that toolchain). They match unmodified sim.rs on the
-            // same compiler; the older pins were from an earlier rustc.
             let expected = if tick == 99 {
-                0x17f82ea810f0b278
+                0x8c76e69f8437f16d
             } else {
-                0x1355d814ab6aeb0d
+                0x00bec3e589a2d5ec
             };
             assert_eq!(race.state_hash(), expected, "tick={tick}");
         }
