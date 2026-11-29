@@ -129,3 +129,15 @@ it, and undoes back to the original bytes. Each vertex follows a chassis node. A
 Accent model has run into its wall, an extruded nose vertex has moved by the same amount
 as the node it was pulled from. The skin does not feed forces back into the solver. Paint,
 a procedural track and sculpting are not in this change.
+
+## CAD parts
+
+`cad` builds solids with [truck](https://github.com/ricosjp/truck) 0.6 (Apache-2.0).
+A plate is three sweeps of its thickness, height and length. A cylinder is a full
+revolution and one sweep. Doubling the plate thickness doubles the tessellated volume.
+The solid writes an ISO-10303-21 STEP file that `ruststep` parses, and a binary STL
+that reads back to the same bounds. The same plate, with steel mass from its volume
+(7850 kg/m³), is a node-beam box thrown at a wall: at 5 m/s the 4 mm plate (1.507 kg)
+shortens by 3.3 mm and the 8 mm plate (3.014 kg) shortens by 4.6 mm. The beam stiffness
+is `2.5e8 * thickness`, not a steel finite-element model. OpenCascade is LGPL, so it
+is not linked.
