@@ -166,3 +166,13 @@ shape, CFC 180 for the integral, from t = 0 for 0.15 s. On the files in `validat
 
 Accent minus Rio, relative to Rio: delta-v +0.31%, peak +0.28%, duration −5.9%, OLC +8.2%.
 These are the reference numbers the pulse report already scores against.
+
+## Studio
+
+`studio` opens a `.bsn` project and runs it. The project panel is the path and the
+node and beam counts. The log is one line per output step. The viewport is a camera
+render of the current nodes. The command-line tools and the game shell still run
+with no studio session. Opening `scenarios/cube.bsn` (8 nodes, 28 beams) and running 5 steps takes `min_y`
+from 1.999460 m at 0.01 s to 1.987492 m at 0.05 s. A camera at (0, 2.5, 6) looking
+at (0, 2.5, 0) draws the body into a 64×64 frame.
+Agent status, a mesh panel and a phone view are not in this change.

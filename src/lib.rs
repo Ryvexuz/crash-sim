@@ -36,6 +36,7 @@ pub mod solver_rapier;
 pub mod sparse;
 pub mod speed_profile;
 pub mod statehash;
+pub mod studio;
 pub mod track;
 pub mod trajectory;
 pub mod tune;
