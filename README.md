@@ -117,3 +117,15 @@ frozen Stage 6 margins are tighter than 20% on delta-v (6%) and peak (18%), so t
 report still prints `pulse: FAIL`: A on delta-v, B on delta-v and peak. Duration and
 OLC are inside their frozen margins on both cars. `tests/stage6_rapier.rs` remeasures
 A and B at the 0.1 ms step and checks the compressive force on a single beam.
+
+## Mesh editing
+
+A car file's nodes are a rectangular lattice. `mesh::car_body` builds the outer skin of
+that lattice as a closed quad mesh. `mesh::Editor` selects faces, moves them and extrudes
+them along their outward normals. Each edit undoes and redoes, and `write_mesh` saves the
+result as `bsm 1` text that parses back to the same mesh. `tests/mesh.rs` extrudes the nose
+of `car_basic.bsn` and of both NHTSA cars by 0.25 m, checks the skin stays closed, saves
+it, and undoes back to the original bytes. Each vertex follows a chassis node. After the
+Accent model has run into its wall, an extruded nose vertex has moved by the same amount
+as the node it was pulled from. The skin does not feed forces back into the solver. Paint,
+a procedural track and sculpting are not in this change.
