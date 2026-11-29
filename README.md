@@ -90,24 +90,30 @@ The physics constants (stiffness, damping, restitution, friction) are public ite
 
 `--solver rapier` steps the same nodes and beams with [Rapier](https://rapier.rs) 0.36
 (Apache-2.0). Parry, which Rapier uses for collision, supplies the contact. Friction is
-Coulomb with coefficient 0.5. An edge's rest length flows plastically once its strain
-passes the body's yield, using Rapier's own edge plasticity. The default with no
-`--solver` flag is still symplectic Euler, and that CSV is unchanged.
+Coulomb with coefficient 0.5. Beam forces are the same spring-damper as the symplectic
+Euler solver, applied per beam. Compression flows at a constant force `k * yield * rest0`
+(`rest' = length + yield * rest0`), with each beam's own yield. Rapier's edge plasticity
+is not used: its rest update `length / (1 - yield)` makes the force fall as the beam
+shortens, and that spike grew when the step was halved. The default with no `--solver`
+flag is still symplectic Euler, and that CSV is unchanged.
 
-Beam stiffness maps to Rapier's natural frequency, `sqrt(k / μ) / 2π`. Rapier has one
-yield strain per body, so a beam with a higher yield is given a higher frequency by
-`sqrt(yield / yield_min)`. That keeps the force at first flow near `k * yield * length`.
-No coefficient was fitted to the crash pulses.
+No coefficient was fitted to the crash pulses. The Rio file was not used to choose the
+force law.
 
-On the repo's NHTSA cars (Accent 7504 as test A, Rio 7751 as test B), one release run
-at the Stage 6 step (`h = 0.1 ms`, gravity 0, 0.2 s) gave:
+On the repo's NHTSA cars (Accent 7504 as test A, Rio 7751 as test B), release runs at
+gravity 0 for 0.2 s:
 
-| | delta-v error | static crush error | peak deceleration error |
-|---|---|---|---|
-| A, 2012 Hyundai Accent | +1.1% | +14.5% | +31% |
-| B, 2012 Kia Rio, not used to choose anything | +1.3% | −8.1% | +31% |
+| | step | delta-v | static crush | peak deceleration |
+|---|---|---|---|---|
+| A, 2012 Hyundai Accent | 0.1 ms | +7.3% (17.38 vs 16.20 m/s) | +11.6% (0.391 vs 0.351 m) | +11.5% (560 vs 503 m/s²) |
+| A, same car | 0.05 ms | +7.3% | +11.6% | +11.7% (561 m/s²) |
+| B, 2012 Kia Rio | 0.1 ms | +8.0% (17.44 vs 16.15 m/s) | −11.3% (0.387 vs 0.437 m) | +20.5% (604 vs 501 m/s²) |
+| B, same car | 0.05 ms | +8.0% | −11.3% | +20.0% (601 m/s²) |
 
-Delta-v and static crush are inside the 20% margin on both cars. Peak deceleration,
-pulse duration and OLC are not. Halving the step moved A's crush error from +14.5% to
-+19.6%, still inside 20%, so the margin is not an artefact of one step size and the
-result is not fully converged. `tests/stage6_rapier.rs` remeasures A and B.
+Delta-v and static crush are inside 20% on both cars, at both steps. Halving the step
+changes those errors by under 0.1 percentage point. The peak moves by 1 m/s² on A
+(560 to 561) and by 2.5 m/s² on B (604 to 601). The
+frozen Stage 6 margins are tighter than 20% on delta-v (6%) and peak (18%), so the
+report still prints `pulse: FAIL`: A on delta-v, B on delta-v and peak. Duration and
+OLC are inside their frozen margins on both cars. `tests/stage6_rapier.rs` remeasures
+A and B at the 0.1 ms step and checks the compressive force on a single beam.

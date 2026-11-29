@@ -158,10 +158,17 @@ fn rapier_car_drives_then_a_wall_stops_it() {
     assert!(peak > 1.0, "full throttle for 2 s only reached {peak} m/s");
 
     let wall = body("scenarios/validation_wall.bsn");
+    // The crush beams are explicit now, so this uses the same 0.1 ms step as the pulse
+    // runs. The drive above stays at 1 ms: `car_basic` is soft enough for that step.
     let mut crash = World::load_car(
         Config {
+            duration: 0.2,
+            dt: 0.001,
+            substeps: 10,
             gravity: 0.0,
-            ..cfg
+            tilt: false,
+            drop_height: 0.0,
+            ..Config::default()
         },
         &wall,
         Backend::Rapier,
@@ -170,7 +177,7 @@ fn rapier_car_drives_then_a_wall_stops_it() {
     .unwrap();
     let before = group_gap(&crash.sim, &wall, "rear", "front");
     let v0 = crash.observe().speed_mps;
-    for _ in 0..20 {
+    for _ in 0..200 {
         crash.step(Action::coast()).expect("crash stays finite");
     }
     let after_speed = crash.observe().speed_mps;
@@ -345,6 +352,72 @@ velocity right 10 0 0
     );
 }
 
+/// Compression flows at a constant force `k * yield * rest0`, not a force that falls with the
+/// current length. Two samples taken at different shortenings have to agree.
+#[test]
+fn compressive_force_stays_on_a_plateau() {
+    let text = "bsn 1
+material m stiffness 1000 damping 0 yield_strain 0.05
+node 0 0 1 0 mass 1
+node 1 1 1 0 mass 1
+beam 0 1 m
+group a 0
+group b 1
+velocity a 5 0 0
+velocity b -5 0 0
+";
+    let body = parse(text).unwrap();
+    let mut world = World::load(step_cfg(), &body, Backend::Rapier, 1).unwrap();
+    let mut forces = Vec::new();
+    for _ in 0..300 {
+        world.step(Action::coast()).expect("finite");
+        let len = (world.sim.pos[1] - world.sim.pos[0]).length();
+        let rest = world.sim.beams[0].rest;
+        if rest < 0.9 {
+            forces.push((rest, 1000.0 * (len - rest)));
+        }
+    }
+    assert!(
+        forces.len() >= 2,
+        "the beam never flowed: rest stayed {}",
+        world.sim.beams[0].rest
+    );
+    let plateau = -1000.0 * 0.05 * 1.0;
+    let (rest_a, force_a) =
+        forces.iter().copied().fold(
+            (f64::MAX, 0.0),
+            |best, s| {
+                if s.0 < best.0 {
+                    s
+                } else {
+                    best
+                }
+            },
+        );
+    let (rest_b, force_b) =
+        forces.iter().copied().fold(
+            (f64::MIN, 0.0),
+            |best, s| {
+                if s.0 > best.0 {
+                    s
+                } else {
+                    best
+                }
+            },
+        );
+    assert!(
+        (rest_a - rest_b).abs() > 0.02,
+        "need two different shortenings, got rest {rest_a} (force {force_a}) and {rest_b} (force {force_b})"
+    );
+    for (rest, force) in [(rest_a, force_a), (rest_b, force_b)] {
+        let err = (force - plateau).abs() / plateau.abs();
+        assert!(
+            err < 0.01,
+            "force {force} at rest {rest} is not within 1% of the plateau {plateau} (err {err})"
+        );
+    }
+}
+
 fn step_cfg() -> Config {
     Config {
         duration: 0.01,
@@ -379,10 +452,9 @@ beam 0 1 m
     crash_sim::Sim::from_body(step_cfg(), &parse(text).unwrap()).expect("legacy accepts unload");
 }
 
-/// The Accent's static crush must come from the beams, not from Rapier's plastic-strain cap
-/// (`edge_plastic_max` 0.95 stops a rest length at 5% of its start). Also record how far a
-/// node is left inside a plane after the wheel-axis correction, which `finish_contacts` does
-/// not project back out.
+/// The Accent's static crush must come from the beams. A rest ratio near 0.05 would mean a
+/// beam had been stopped by an old plastic-strain cap. `finish_contacts` also projects a node
+/// the wheel-axis correction left inside a plane back out, so none should stay 2 mm inside.
 #[test]
 fn rapier_accent_crush_is_not_pinned_at_the_plastic_cap() {
     let cfg = Config {
