@@ -141,3 +141,15 @@ that reads back to the same bounds. The same plate, with steel mass from its vol
 shortens by 3.3 mm and the 8 mm plate (3.014 kg) shortens by 4.6 mm. The beam stiffness
 is `2.5e8 * thickness`, not a steel finite-element model. OpenCascade is LGPL, so it
 is not linked.
+
+## Replay and video
+
+A replay stores every node's position at each output step (`rpl 1` text, round-trips).
+A camera is chosen when the replay is played, so two cameras of one recording do not
+have to agree. A point at (1, 0, 0) seen from (0, 0, 5) lands right of centre; the
+same point seen from (5, 0, 0) lands on the optical axis. The default cube, recorded
+for 0.04 s, drops 8.044 mm and the `rpl` text loads back to the same bytes.
+`encode_mp4` sends the RGB frames to FFmpeg's `libx264`. A 64×64 view of that point,
+four frames at 10 fps, is an H.264 MP4 of 1710 bytes; decoding it still shows the
+point. CI installs FFmpeg on the Windows runner. An image editor, a timeline and
+generated sound are not in this change.
