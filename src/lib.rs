@@ -6,6 +6,7 @@
 
 pub mod ai;
 pub mod ai_params;
+pub mod analysis;
 pub mod broadphase;
 pub mod cad;
 pub mod car_contact;
