@@ -19,7 +19,15 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { duration: 5.0, dt: 0.01, substeps: 10, drop_height: 2.0, tilt: true, edge: 1.0, gravity: GRAVITY }
+        Config {
+            duration: 5.0,
+            dt: 0.01,
+            substeps: 10,
+            drop_height: 2.0,
+            tilt: true,
+            edge: 1.0,
+            gravity: GRAVITY,
+        }
     }
 }
 
@@ -49,9 +57,14 @@ impl Config {
     /// The finite-number checks shared by `validate` and `validate_body` (same message).
     pub(super) fn validate_numbers(&self) -> Result<(), String> {
         let ok = self.dt.is_finite() && self.dt > 0.0;
-        if !(ok && self.duration.is_finite() && self.duration >= 0.0 && self.substeps >= 1
-            && self.drop_height.is_finite() && self.drop_height >= 0.0
-            && self.gravity.is_finite() && self.gravity >= 0.0)
+        if !(ok
+            && self.duration.is_finite()
+            && self.duration >= 0.0
+            && self.substeps >= 1
+            && self.drop_height.is_finite()
+            && self.drop_height >= 0.0
+            && self.gravity.is_finite()
+            && self.gravity >= 0.0)
         {
             return Err("dt must be > 0, duration >= 0, substeps >= 1, drop-height >= 0, gravity >= 0 (all finite)".into());
         }
@@ -120,7 +133,8 @@ pub struct Sim {
     /// loop, so it cannot miss a contact that starts and ends between two output samples.
     pub first_contact_s: Option<f64>,
     /// Collider planes: the ground first, then the body's own, in file order. `integrate`
-    /// applies them with `collide::apply` after every solver step.
+    /// applies them with `collide::apply` after every solver step, unless the solver handles
+    /// contact itself.
     pub planes: Vec<Plane>,
     /// Per beam: the strain beyond which it yields (its rest length moves, see
     /// `apply_yield`), or None for an elastic beam. One entry per beam, same order.
@@ -202,7 +216,13 @@ pub(super) fn build_cube(cfg: &Config) -> (Vec<Vec3>, Vec<Beam>, Vec<f64>) {
     let mut beams = Vec::new();
     for a in 0..8 {
         for b in (a + 1)..8 {
-            beams.push(Beam { a, b, rest: (pos[a] - pos[b]).length(), stiffness: BEAM_STIFFNESS, damping: BEAM_DAMPING });
+            beams.push(Beam {
+                a,
+                b,
+                rest: (pos[a] - pos[b]).length(),
+                stiffness: BEAM_STIFFNESS,
+                damping: BEAM_DAMPING,
+            });
         }
     }
     let mass = vec![NODE_MASS; pos.len()];
@@ -219,12 +239,39 @@ impl Sim {
     pub fn with_solver(cfg: Config, solver: Box<dyn Solver>) -> Sim {
         let (pos, beams, mass) = build_cube(&cfg);
         let planes = vec![Plane::ground()];
-        let first_contact_s = if collide::any_at_or_behind(&pos, &planes) { Some(0.0) } else { None };
+        let first_contact_s = if collide::any_at_or_behind(&pos, &planes) {
+            Some(0.0)
+        } else {
+            None
+        };
         let n = pos.len();
         let yield_strain = vec![None; beams.len()];
         let n_beams = beams.len();
-        let rest0 = beams.iter().map(|b| b.rest).collect();
-        Sim { cfg, pos, vel: vec![Vec3::ZERO; n], beams, mass, first_contact_s, planes, yield_strain, unload_return: vec![None; n_beams], rest0, yield_refused: Vec::new(), break_strain: vec![None; n_beams], broken: vec![false; n_beams], breaks: Vec::new(), car: None, gravity_tilt: 0.0, solver, step: 0, extra_scratch: Vec::new() }
+        let rest0: Vec<f64> = beams.iter().map(|b| b.rest).collect();
+        let break_strain = vec![None; n_beams];
+        let mut solver = solver;
+        solver.bind_materials(&beams, &yield_strain, &break_strain, &rest0);
+        Sim {
+            cfg,
+            pos,
+            vel: vec![Vec3::ZERO; n],
+            beams,
+            mass,
+            first_contact_s,
+            planes,
+            yield_strain,
+            unload_return: vec![None; n_beams],
+            rest0,
+            yield_refused: Vec::new(),
+            break_strain,
+            broken: vec![false; n_beams],
+            breaks: Vec::new(),
+            car: None,
+            gravity_tilt: 0.0,
+            solver,
+            step: 0,
+            extra_scratch: Vec::new(),
+        }
     }
 
     /// A sim of a body loaded from a `.bsn` file, with the default solver.
@@ -243,7 +290,11 @@ impl Sim {
     /// command that builds its sim here (the CSV run, the settle and crumple reports, the
     /// trajectory writer) measures nodes only, so the wheels would be dropped or not counted.
     /// `Sim::from_car` simulates them.
-    pub fn from_body_with_solver(cfg: Config, body: &Body, solver: Box<dyn Solver>) -> Result<Sim, String> {
+    pub fn from_body_with_solver(
+        cfg: Config,
+        body: &Body,
+        solver: Box<dyn Solver>,
+    ) -> Result<Sim, String> {
         if !body.wheels.is_empty() {
             return Err(format!(
                 "the body has {} wheels, which this run does not simulate (they would be dropped): wheels are simulated by `Sim::from_car` (docs/PHYSICS.md, \"Wheels, suspension and tyres\"), which the command-line runs and reports do not use yet",
@@ -320,17 +371,35 @@ impl Sim {
         let yield_strain: Vec<Option<f64>> = body
             .beams
             .iter()
-            .map(|b| body.materials.iter().find(|m| m.name == b.material).expect("beam names an existing material").yield_strain)
+            .map(|b| {
+                body.materials
+                    .iter()
+                    .find(|m| m.name == b.material)
+                    .expect("beam names an existing material")
+                    .yield_strain
+            })
             .collect();
         let break_strain: Vec<Option<f64>> = body
             .beams
             .iter()
-            .map(|b| body.materials.iter().find(|m| m.name == b.material).expect("beam names an existing material").break_strain)
+            .map(|b| {
+                body.materials
+                    .iter()
+                    .find(|m| m.name == b.material)
+                    .expect("beam names an existing material")
+                    .break_strain
+            })
             .collect();
         let unload_return: Vec<Option<f64>> = body
             .beams
             .iter()
-            .map(|b| body.materials.iter().find(|m| m.name == b.material).expect("beam names an existing material").unload_return)
+            .map(|b| {
+                body.materials
+                    .iter()
+                    .find(|m| m.name == b.material)
+                    .expect("beam names an existing material")
+                    .unload_return
+            })
             .collect();
         for (i, (y, b)) in yield_strain.iter().zip(&break_strain).enumerate() {
             if let Some(b) = b {
@@ -340,13 +409,21 @@ impl Sim {
             }
             if let Some(u) = unload_return[i] {
                 if !(u.is_finite() && u > 0.0 && u <= 1.0) {
-                    return Err(format!("beam {i}: unload_return {u} must be a number > 0 and <= 1"));
+                    return Err(format!(
+                        "beam {i}: unload_return {u} must be a number > 0 and <= 1"
+                    ));
                 }
             }
         }
         let n_beams = built.beams.len();
-        let rest0 = built.beams.iter().map(|b| b.rest).collect();
-        let first_contact_s = if collide::any_at_or_behind(&built.pos, &planes) { Some(0.0) } else { None };
+        let rest0: Vec<f64> = built.beams.iter().map(|b| b.rest).collect();
+        let mut solver = solver;
+        solver.bind_materials(&built.beams, &yield_strain, &break_strain, &rest0);
+        let first_contact_s = if collide::any_at_or_behind(&built.pos, &planes) {
+            Some(0.0)
+        } else {
+            None
+        };
         Ok(Sim {
             cfg,
             pos: built.pos,
@@ -428,17 +505,37 @@ impl Sim {
     /// once per substep; public passes let tests measure energy between them.
     pub fn integrate(&mut self, h: f64) {
         // Broken beams are not given to the solver at all, so they cannot apply force.
-        let live: Vec<Beam>;
-        let beams: &[Beam] = if self.breaks.is_empty() {
-            &self.beams
-        } else {
-            live = self.live_beams();
-            &live
-        };
+        let subset = !self.breaks.is_empty();
         if self.car.is_none() && self.gravity_tilt == 0.0 {
-            // The plain path, unchanged: the cube's output stays byte-for-byte what it was.
-            self.solver.step(State { pos: &mut self.pos, vel: &mut self.vel, beams, mass: &self.mass, gravity: self.cfg.gravity }, h);
-            collide::apply(&mut self.pos, &mut self.vel, &self.planes, h);
+            // The plain path for the legacy solver: the cube's output stays byte-for-byte what
+            // it was. A solver that handles contact skips `collide::apply`.
+            self.solver.prepare(&self.planes);
+            {
+                let live: Vec<Beam>;
+                let beams: &[Beam] = if subset {
+                    live = self.live_beams();
+                    &live
+                } else {
+                    &self.beams
+                };
+                self.solver.step(
+                    State {
+                        pos: &mut self.pos,
+                        vel: &mut self.vel,
+                        beams,
+                        mass: &self.mass,
+                        gravity: self.cfg.gravity,
+                    },
+                    h,
+                );
+            }
+            self.commit_rests(subset);
+            if self.solver.handles_contact() {
+                self.solver
+                    .finish_contacts(&mut self.pos, &mut self.vel, &self.mass, h);
+            } else {
+                collide::apply(&mut self.pos, &mut self.vel, &self.planes, h);
+            }
             return;
         }
         // Tilted gravity: its y part goes to the solver as `gravity`, its x part as an extra
@@ -455,24 +552,74 @@ impl Sim {
             let (pos, vel, mass) = (&self.pos, &self.vel, &self.mass);
             car.pre_step(pos, vel, mass, &self.planes, step, &mut extra);
         }
-        let state = State {
-            pos: &mut self.pos,
-            vel: &mut self.vel,
-            beams,
-            mass: &self.mass,
-            gravity: -gv.y,
-        };
-        self.solver.step_with_forces(state, &extra, h);
+        self.solver.prepare(&self.planes);
+        {
+            let live: Vec<Beam>;
+            let beams: &[Beam] = if subset {
+                live = self.live_beams();
+                &live
+            } else {
+                &self.beams
+            };
+            let state = State {
+                pos: &mut self.pos,
+                vel: &mut self.vel,
+                beams,
+                mass: &self.mass,
+                gravity: -gv.y,
+            };
+            self.solver.step_with_forces(state, &extra, h);
+        }
         if let Some(car) = self.car.as_mut() {
             car.post_step(&mut self.pos, &mut self.vel, &self.mass, &self.planes, h);
         }
-        collide::apply(&mut self.pos, &mut self.vel, &self.planes, h);
+        self.commit_rests(subset);
+        if self.solver.handles_contact() {
+            self.solver
+                .finish_contacts(&mut self.pos, &mut self.vel, &self.mass, h);
+        } else {
+            collide::apply(&mut self.pos, &mut self.vel, &self.planes, h);
+        }
         self.extra_scratch = extra;
+    }
+
+    /// Copy a solver's plastic rest lengths back onto `beams`. No change when the solver
+    /// reports none, which is the legacy path.
+    fn commit_rests(&mut self, live_subset: bool) {
+        let rests = match self.solver.rest_updates() {
+            Some(r) => r.to_vec(),
+            None => return,
+        };
+        if !live_subset {
+            for (b, &r) in self.beams.iter_mut().zip(rests.iter()) {
+                if r.is_finite() && r > 0.0 {
+                    b.rest = r;
+                }
+            }
+            return;
+        }
+        let mut k = 0;
+        for (i, b) in self.beams.iter_mut().enumerate() {
+            if self.broken[i] {
+                continue;
+            }
+            if let Some(&r) = rests.get(k) {
+                if r.is_finite() && r > 0.0 {
+                    b.rest = r;
+                }
+            }
+            k += 1;
+        }
     }
 
     /// The beams that have not broken, in index order.
     pub fn live_beams(&self) -> Vec<Beam> {
-        self.beams.iter().zip(&self.broken).filter(|(_, &b)| !b).map(|(bm, _)| *bm).collect()
+        self.beams
+            .iter()
+            .zip(&self.broken)
+            .filter(|(_, &b)| !b)
+            .map(|(bm, _)| *bm)
+            .collect()
     }
 
     /// Break every unbroken beam whose |strain| exceeds its `break_strain`, in beam index order.
@@ -483,7 +630,9 @@ impl Sim {
         let t = self.step as f64 * self.cfg.dt + substep as f64 * h;
         let mut n = 0;
         for (i, bm) in self.beams.iter().enumerate() {
-            let Some(limit) = self.break_strain[i] else { continue };
+            let Some(limit) = self.break_strain[i] else {
+                continue;
+            };
             if self.broken[i] {
                 continue;
             }
@@ -513,7 +662,9 @@ impl Sim {
     pub fn apply_yield(&mut self) -> usize {
         let mut yielded = 0;
         for (i, bm) in self.beams.iter_mut().enumerate() {
-            let Some(y) = self.yield_strain[i] else { continue };
+            let Some(y) = self.yield_strain[i] else {
+                continue;
+            };
             if self.broken[i] {
                 continue;
             }
@@ -559,7 +710,9 @@ impl Sim {
         // Breaking is judged before yielding: a beam with both limits must be able to reach
         // its break strain, which plastic flow would otherwise hold at the yield strain.
         self.apply_breaks(substep, h);
-        self.apply_yield();
+        if !self.solver.handles_plasticity() {
+            self.apply_yield();
+        }
         self.apply_unload(h);
     }
 
@@ -572,7 +725,13 @@ impl Sim {
         let min_y = self.pos.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
         let center_y = self.pos.iter().map(|p| p.y).sum::<f64>() / self.pos.len() as f64;
         let max_beam_strain = max_strain_unbroken(&self.beams, &self.pos, &self.broken);
-        Sample { t: self.step as f64 * self.cfg.dt, min_y, center_y, max_beam_strain, broken_beams: self.breaks.len() }
+        Sample {
+            t: self.step as f64 * self.cfg.dt,
+            min_y,
+            center_y,
+            max_beam_strain,
+            broken_beams: self.breaks.len(),
+        }
     }
 
     /// Fail if the solver reports an error of its own (`Solver::check`, first: an m5 tet that
@@ -606,7 +765,9 @@ impl Sim {
         if !all_clear {
             let strain = max_strain_unbroken(&self.beams, &self.pos, &self.broken);
             if strain.is_nan() || strain > MAX_STRAIN_LIMIT {
-                return Err(format!("max beam strain {strain} exceeds limit {MAX_STRAIN_LIMIT}"));
+                return Err(format!(
+                    "max beam strain {strain} exceeds limit {MAX_STRAIN_LIMIT}"
+                ));
             }
         }
         if let Some(e) = self.car.as_ref().and_then(|c| c.check()) {
@@ -630,11 +791,11 @@ impl Sim {
         let h = self.cfg.dt / self.cfg.substeps as f64;
         for k in 0..self.cfg.substeps {
             self.substep(k + 1, h);
-            if self.first_contact_s.is_none() && collide::any_at_or_behind(&self.pos, &self.planes) {
+            if self.first_contact_s.is_none() && collide::any_at_or_behind(&self.pos, &self.planes)
+            {
                 self.first_contact_s = Some(self.step as f64 * self.cfg.dt + (k + 1) as f64 * h);
             }
         }
         self.step += 1;
     }
 }
-

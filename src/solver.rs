@@ -61,6 +61,43 @@ pub trait Solver {
     fn check(&self) -> Option<String> {
         None
     }
+
+    /// Copy per-beam yield, break and the original rest length. The default ignores them.
+    /// `Sim` calls this once when the body is built. Beam order matches `beams`.
+    fn bind_materials(
+        &mut self,
+        _beams: &[Beam],
+        _yield_strain: &[Option<f64>],
+        _break_strain: &[Option<f64>],
+        _rest0: &[f64],
+    ) {
+    }
+
+    /// Planes for this substep (ground first, then the body's). The default ignores them:
+    /// `Sim` runs `collide::apply` after the step.
+    fn prepare(&mut self, _planes: &[crate::Plane]) {}
+
+    /// True when the solver moved nodes out of the planes itself. `Sim` then skips
+    /// `collide::apply`, so the legacy restitution and velocity-drag rule stay on the
+    /// default solver only.
+    fn handles_contact(&self) -> bool {
+        false
+    }
+
+    /// True when the solver already updated beam rest lengths for plasticity. `Sim` then
+    /// skips `apply_yield`, which would otherwise flow the same beams a second time.
+    fn handles_plasticity(&self) -> bool {
+        false
+    }
+
+    /// Rest length of each beam passed to the last `step`, or None if the solver did not
+    /// change them. `Sim` copies these onto its beams before the break pass.
+    fn rest_updates(&self) -> Option<&[f64]> {
+        None
+    }
+
+    /// One more contact pass after the vehicle code moves mount nodes. The default does nothing.
+    fn finish_contacts(&mut self, _pos: &mut [Vec3], _vel: &mut [Vec3], _mass: &[f64], _h: f64) {}
 }
 
 /// Semi-implicit (symplectic) Euler. Contact with the ground and the walls is not here:
@@ -120,7 +157,13 @@ impl SymplecticEuler {
     /// (so the cube's output is byte-for-byte unchanged); with Some, each node's extra force is
     /// added after its beam forces. On a failure `pos` and `vel` are untouched.
     fn step_inner(&mut self, s: State<'_>, extra: Option<&[Vec3]>, h: f64) {
-        let State { pos, vel, beams, mass, gravity } = s;
+        let State {
+            pos,
+            vel,
+            beams,
+            mass,
+            gravity,
+        } = s;
         self.substep += 1;
         if self.error.is_some() {
             return;
@@ -146,7 +189,10 @@ impl SymplecticEuler {
                 *f += *e;
             }
         }
-        let (mut nv, mut np) = (std::mem::take(&mut self.new_vel), std::mem::take(&mut self.new_pos));
+        let (mut nv, mut np) = (
+            std::mem::take(&mut self.new_vel),
+            std::mem::take(&mut self.new_pos),
+        );
         nv.resize(pos.len(), Vec3::ZERO);
         np.resize(pos.len(), Vec3::ZERO);
         let mut ok = true;
@@ -164,7 +210,15 @@ impl SymplecticEuler {
             vel.copy_from_slice(&nv);
             pos.copy_from_slice(&np);
         } else {
-            self.diagnose(Frame { pos, vel, beams, mass, gravity, extra, h });
+            self.diagnose(Frame {
+                pos,
+                vel,
+                beams,
+                mass,
+                gravity,
+                extra,
+                h,
+            });
         }
         self.force = force;
         self.new_vel = nv;
@@ -174,15 +228,28 @@ impl SymplecticEuler {
     /// Cold path: the substep failed, nothing was written. Recomputes from the unchanged state,
     /// checking each contribution, and records the first error with its node and source.
     fn diagnose(&mut self, fr: Frame<'_>) {
-        let Frame { pos, vel, beams, mass, gravity, extra, h } = fr;
+        let Frame {
+            pos,
+            vel,
+            beams,
+            mass,
+            gravity,
+            extra,
+            h,
+        } = fr;
         let n = self.substep;
         if let Some(i) = (0..pos.len()).find(|&i| !(finite(pos[i]) && finite(vel[i]))) {
             self.fail(format!("node {i} is not finite at substep {n}"));
             return;
         }
-        let mut force: Vec<Vec3> = mass.iter().map(|&m| Vec3::new(0.0, -gravity * m, 0.0)).collect();
+        let mut force: Vec<Vec3> = mass
+            .iter()
+            .map(|&m| Vec3::new(0.0, -gravity * m, 0.0))
+            .collect();
         if let Some(i) = force.iter().position(|&f| !finite(f)) {
-            self.fail(format!("force on node {i} is not finite at substep {n} (from gravity)"));
+            self.fail(format!(
+                "force on node {i} is not finite at substep {n} (from gravity)"
+            ));
             return;
         }
         for bm in beams {
@@ -198,7 +265,9 @@ impl SymplecticEuler {
             let (fa, fb) = (force[bm.a] + f, force[bm.b] + -f);
             if !(finite(f) && finite(fa) && finite(fb)) {
                 let at = if finite(f) && finite(fa) { bm.b } else { bm.a };
-                self.fail(format!("force on node {at} is not finite at substep {n} (from beams)"));
+                self.fail(format!(
+                    "force on node {at} is not finite at substep {n} (from beams)"
+                ));
                 return;
             }
             force[bm.a] = fa;

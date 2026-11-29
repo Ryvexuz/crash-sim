@@ -1,6 +1,6 @@
 # CI for the crash-sim crate. No secrets, no deploy steps; the only third-party action is actions/checkout, pinned to a full commit SHA.
 # Same cargo steps as `broadsword check crash-sim` (cargo build, cargo test), run here with plain cargo because CI has no broadsword binary.
-# crash-sim has no third-party dependencies (Cargo.lock is committed), so there is nothing to fetch; --offline --locked keeps it that way.
+# Cargo.lock is committed. parry3d (the XPBD contact library) is fetched on a clean runner, so the build is --locked but not --offline.
 name: ci
 
 on:
@@ -26,9 +26,9 @@ jobs:
           git config --global user.name "ci"
           git config --global user.email "ci@example.invalid"
       - name: Build
-        run: cargo build --offline --locked
+        run: cargo build --locked
       - name: Test
-        run: cargo test --offline --locked
+        run: cargo test --locked
       - name: Python validation tests (convert)
         run: python -I -B validation/test_convert.py
       - name: Python validation tests (v6 scatter)

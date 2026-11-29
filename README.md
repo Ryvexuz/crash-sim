@@ -83,5 +83,31 @@ The physics constants (stiffness, damping, restitution, friction) are public ite
   `docs/PHYSICS.md`.
 - The step count is `round(duration / dt)`, so with a `--dt` that does not divide
   the duration the last row can end up to dt/2 away from it (`--dt 0.006` ends at 4.998).
-- Ground friction is a linear drag on horizontal speed (starter simplification,
-  not Coulomb friction).
+- Ground friction on the default solver is a linear drag on horizontal speed (starter
+  simplification, not Coulomb friction).
+
+## Rapier soft-body solver
+
+`--solver rapier` steps the same nodes and beams with [Rapier](https://rapier.rs) 0.36
+(Apache-2.0). Parry, which Rapier uses for collision, supplies the contact. Friction is
+Coulomb with coefficient 0.5. An edge's rest length flows plastically once its strain
+passes the body's yield, using Rapier's own edge plasticity. The default with no
+`--solver` flag is still symplectic Euler, and that CSV is unchanged.
+
+Beam stiffness maps to Rapier's natural frequency, `sqrt(k / μ) / 2π`. Rapier has one
+yield strain per body, so a beam with a higher yield is given a higher frequency by
+`sqrt(yield / yield_min)`. That keeps the force at first flow near `k * yield * length`.
+No coefficient was fitted to the crash pulses.
+
+On the repo's NHTSA cars (Accent 7504 as test A, Rio 7751 as test B), one release run
+at the Stage 6 step (`h = 0.1 ms`, gravity 0, 0.2 s) gave:
+
+| | delta-v error | static crush error | peak deceleration error |
+|---|---|---|---|
+| A, 2012 Hyundai Accent | +1.1% | +14.5% | +31% |
+| B, 2012 Kia Rio, not used to choose anything | +1.3% | −8.1% | +31% |
+
+Delta-v and static crush are inside the 20% margin on both cars. Peak deceleration,
+pulse duration and OLC are not. Halving the step moved A's crush error from +14.5% to
++19.6%, still inside 20%, so the margin is not an artefact of one step size and the
+result is not fully converged. `tests/stage6_rapier.rs` remeasures A and B.

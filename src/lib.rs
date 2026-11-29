@@ -1,7 +1,8 @@
 //! Starter crash sim: a cube of 8 nodes and 28 beams falling onto a ground plane.
 //!
-//! Simple on purpose: spring-damper beams, symplectic Euler, y = 0 ground with
-//! restitution and friction. Std only, deterministic (no RNG, fixed step order).
+//! The default cube is symplectic Euler and stays byte-identical. `--solver rapier` steps
+//! the same nodes and beams with Rapier's soft-body solver (Parry contact, Coulomb friction,
+//! plastic edge rest lengths).
 
 pub mod ai;
 pub mod ai_params;
@@ -24,10 +25,11 @@ pub mod settings;
 pub mod settle;
 pub mod shell;
 mod sim;
-pub mod sparse;
 pub mod solver;
 pub mod solver_implicit;
 pub mod solver_m5;
+pub mod solver_rapier;
+pub mod sparse;
 pub mod speed_profile;
 pub mod statehash;
 pub mod track;
@@ -35,6 +37,7 @@ pub mod trajectory;
 pub mod tune;
 pub mod vec3;
 pub mod vehicle;
+pub mod world;
 
 pub use format::{Body, ParseError};
 pub use physics::*;
