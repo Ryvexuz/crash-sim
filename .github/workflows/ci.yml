@@ -1,6 +1,6 @@
 # CI for the crash-sim crate. No secrets, no deploy steps; the only third-party action is actions/checkout, pinned to a full commit SHA.
 # Same cargo steps as `broadsword check crash-sim` (cargo build, cargo test), run here with plain cargo because CI has no broadsword binary.
-# Cargo.lock is committed. parry3d (the XPBD contact library) is fetched on a clean runner, so the build is --locked but not --offline.
+# Cargo.lock is committed. Rapier (the soft-body solver) and Parry (its collision library) are fetched on a clean runner, so the build is --locked but not --offline.
 name: ci
 
 on:

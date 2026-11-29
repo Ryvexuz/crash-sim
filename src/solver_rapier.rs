@@ -183,6 +183,12 @@ impl Solver for RapierSoftSolver {
         true
     }
 
+    /// Rapier keeps each edge rest length. `Sim::apply_unload` would change `Beam::rest` and
+    /// the next step's copy from Rapier would put the old length back.
+    fn handles_unload(&self) -> bool {
+        false
+    }
+
     fn bind_materials(
         &mut self,
         beams: &[Beam],

@@ -415,6 +415,12 @@ impl Sim {
                 }
             }
         }
+        if !solver.handles_unload() && unload_return.iter().any(|u| u.is_some()) {
+            return Err(
+                "this solver does not simulate unload_return (it keeps its own rest lengths, so the hysteresis shift would be overwritten on the next substep)"
+                    .into(),
+            );
+        }
         let n_beams = built.beams.len();
         let rest0: Vec<f64> = built.beams.iter().map(|b| b.rest).collect();
         let mut solver = solver;
@@ -501,8 +507,9 @@ impl Sim {
     }
 
     /// One solver substep of length `h`, including contacts but no material passes.
-    /// `advance` follows this with `apply_breaks`, `apply_yield`, then `apply_unload`
-    /// once per substep; public passes let tests measure energy between them.
+    /// `advance` follows this with `apply_breaks`, a copy of any solver-owned plastic
+    /// rest lengths, `apply_yield`, then `apply_unload` once per substep; public passes
+    /// let tests measure energy between them.
     pub fn integrate(&mut self, h: f64) {
         // Broken beams are not given to the solver at all, so they cannot apply force.
         let subset = !self.breaks.is_empty();
@@ -529,7 +536,6 @@ impl Sim {
                     h,
                 );
             }
-            self.commit_rests(subset);
             if self.solver.handles_contact() {
                 self.solver
                     .finish_contacts(&mut self.pos, &mut self.vel, &self.mass, h);
@@ -573,7 +579,6 @@ impl Sim {
         if let Some(car) = self.car.as_mut() {
             car.post_step(&mut self.pos, &mut self.vel, &self.mass, &self.planes, h);
         }
-        self.commit_rests(subset);
         if self.solver.handles_contact() {
             self.solver
                 .finish_contacts(&mut self.pos, &mut self.vel, &self.mass, h);
@@ -583,24 +588,17 @@ impl Sim {
         self.extra_scratch = extra;
     }
 
-    /// Copy a solver's plastic rest lengths back onto `beams`. No change when the solver
-    /// reports none, which is the legacy path.
-    fn commit_rests(&mut self, live_subset: bool) {
+    /// Copy a solver's plastic rest lengths back onto `beams`. `broken_when_stepped` is the
+    /// break mask from before this substep's break pass: the solver was given only those
+    /// beams, in that order. No change when the solver reports none, which is the legacy path.
+    fn commit_rests(&mut self, broken_when_stepped: &[bool]) {
         let rests = match self.solver.rest_updates() {
             Some(r) => r.to_vec(),
             None => return,
         };
-        if !live_subset {
-            for (b, &r) in self.beams.iter_mut().zip(rests.iter()) {
-                if r.is_finite() && r > 0.0 {
-                    b.rest = r;
-                }
-            }
-            return;
-        }
         let mut k = 0;
         for (i, b) in self.beams.iter_mut().enumerate() {
-            if self.broken[i] {
+            if broken_when_stepped.get(i).copied().unwrap_or(false) {
                 continue;
             }
             if let Some(&r) = rests.get(k) {
@@ -706,10 +704,22 @@ impl Sim {
 
     /// One complete substep: integrate (including contacts), breaks, yield, then unload.
     pub(crate) fn substep(&mut self, substep: u32, h: f64) {
+        // Only a solver that flows rests itself needs this mask. Cloning it on the legacy
+        // path would allocate on every cube substep.
+        let broken_when_stepped = if self.solver.handles_plasticity() {
+            Some(self.broken.clone())
+        } else {
+            None
+        };
         self.integrate(h);
-        // Breaking is judged before yielding: a beam with both limits must be able to reach
-        // its break strain, which plastic flow would otherwise hold at the yield strain.
+        // Breaking is judged before the solver's new rest lengths are copied, and before
+        // `apply_yield`. Rapier flows an edge's rest length inside the step; copying first
+        // would leave the strain at the yield strain, so a beam with both limits could never
+        // reach its break strain.
         self.apply_breaks(substep, h);
+        if let Some(mask) = broken_when_stepped {
+            self.commit_rests(&mask);
+        }
         if !self.solver.handles_plasticity() {
             self.apply_yield();
         }

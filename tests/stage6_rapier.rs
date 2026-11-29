@@ -189,22 +189,36 @@ fn rapier_car_drives_then_a_wall_stops_it() {
     );
 }
 
-fn metric_err(text: &str, name: &str) -> f64 {
+/// `sim`, `ref`, and `err` from one `metric` line. `err` is checked against `(sim - ref) / ref`.
+fn metric_sim_ref_err(text: &str, name: &str) -> (f64, f64, f64) {
     let prefix = format!("metric {name} ");
     let line = text
         .lines()
         .find(|l| l.starts_with(&prefix))
         .unwrap_or_else(|| panic!("no {prefix} in\n{text}"));
-    let err = line
-        .split("err=")
-        .nth(1)
-        .and_then(|s| s.split_whitespace().next())
-        .unwrap_or_else(|| panic!("no err in {line}"));
-    err.parse().unwrap_or_else(|e| panic!("{line}: {e}"))
+    let field = |key: &str| -> f64 {
+        let raw = line
+            .split(key)
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or_else(|| panic!("no {key} in {line}"));
+        raw.parse().unwrap_or_else(|e| panic!("{line}: {e}"))
+    };
+    let sim = field("sim=");
+    let refv = field("ref=");
+    let err = field("err=");
+    let recomputed = (sim - refv) / refv;
+    assert!(
+        (recomputed - err).abs() < 5.0e-4,
+        "{line}: err {err} is not (sim-ref)/ref = {recomputed}"
+    );
+    (sim, refv, err)
 }
 
 /// Test A (Accent, 7504) and test B (Rio, 7751) with the cars already in the repo.
-/// Nothing is refit between them. Lazlo's margin is 20% on delta-v and static crush.
+/// Nothing is refit between them. The asserted margin is 20% on delta-v and static crush.
+/// The report itself is run with the frozen Stage 6 margins, so a miss on peak, duration
+/// or OLC still prints `pulse: FAIL` instead of a widened margin turning it into `pulse: ok`.
 #[test]
 fn nhtsa_delta_v_and_crush_within_20_percent_on_a_and_held_out_b() {
     for (body, pulse, label) in [
@@ -254,15 +268,15 @@ fn nhtsa_delta_v_and_crush_within_20_percent_on_a_and_held_out_b() {
                 "--setup-speed-tol",
                 "0.005",
                 "--margin-dv",
-                "0.20",
+                "0.06",
                 "--margin-peak",
-                "10",
+                "0.18",
                 "--margin-peak-time",
-                "1",
+                "0.022",
                 "--margin-duration",
-                "10",
+                "0.10",
                 "--margin-olc",
-                "10",
+                "0.15",
                 "--margin-static-crush",
                 "0.20",
             ])
@@ -270,12 +284,18 @@ fn nhtsa_delta_v_and_crush_within_20_percent_on_a_and_held_out_b() {
             .expect("run crash-sim");
         let text = String::from_utf8(out.stdout).unwrap();
         let err_text = String::from_utf8(out.stderr).unwrap();
+        let code = out.status.code();
+        assert!(
+            code == Some(0) || code == Some(1),
+            "{label} exit {code:?}\n{text}\n{err_text}"
+        );
         assert!(
             text.contains("contact_s=0.") && text.contains("ground_contacts_in_window=0"),
             "{label} did not hit the wall cleanly\n{text}\n{err_text}"
         );
-        let dv = metric_err(&text, "dv_mps");
-        let crush = metric_err(&text, "static_crush_m");
+        let (_, _, dv) = metric_sim_ref_err(&text, "dv_mps");
+        let (_, _, crush) = metric_sim_ref_err(&text, "static_crush_m");
+        let (_, _, peak) = metric_sim_ref_err(&text, "peak_mps2");
         assert!(
             dv.abs() <= 0.20,
             "{label} delta-v error {dv:+.4} is outside 20%\n{text}"
@@ -284,8 +304,123 @@ fn nhtsa_delta_v_and_crush_within_20_percent_on_a_and_held_out_b() {
             crush.abs() <= 0.20,
             "{label} crush error {crush:+.4} is outside 20%\n{text}"
         );
-        eprintln!("{label} dv_err={dv:+.4} crush_err={crush:+.4}");
+        eprintln!("{label} dv_err={dv:+.4} crush_err={crush:+.4} peak_err={peak:+.4}");
     }
+}
+
+/// A beam with both a yield strain and a break strain must be able to break. Rapier flows
+/// the rest length inside the step; the break check has to see the length against the rest
+/// from before that flow, or the strain stays at the yield strain and the beam never breaks.
+#[test]
+fn rapier_break_is_judged_before_plastic_flow() {
+    let pulled = "bsn 1
+material m stiffness 20000 damping 0 yield_strain 0.005 break_strain 0.015
+node 0 0 1 0 mass 1
+node 1 1 1 0 mass 1
+beam 0 1 m
+group left 0
+group right 1
+velocity left -10 0 0
+velocity right 10 0 0
+";
+    let mut world = World::load(step_cfg(), &parse(pulled).unwrap(), Backend::Rapier, 1).unwrap();
+    let obs = world.step(Action::coast()).expect("finite");
+    assert_eq!(
+        obs.broken_beams, 1,
+        "20 m/s of separation over 1 ms stretches a 1 m beam by about 0.02, past break 0.015; \
+         plastic flow must not hide that. strain {}",
+        obs.max_beam_strain
+    );
+
+    // Under the break strain: the beam stays in one piece.
+    let yielded = pulled.replace(
+        "velocity left -10 0 0\nvelocity right 10 0 0\n",
+        "velocity left -2.5 0 0\nvelocity right 2.5 0 0\n",
+    );
+    let mut world = World::load(step_cfg(), &parse(&yielded).unwrap(), Backend::Rapier, 1).unwrap();
+    let obs = world.step(Action::coast()).expect("finite");
+    assert_eq!(
+        obs.broken_beams, 0,
+        "5 m/s of separation is about 0.005 strain, at yield and under break 0.015"
+    );
+}
+
+fn step_cfg() -> Config {
+    Config {
+        duration: 0.01,
+        dt: 0.001,
+        substeps: 1,
+        gravity: 0.0,
+        tilt: false,
+        drop_height: 0.0,
+        ..Config::default()
+    }
+}
+
+/// `unload_return` changes `Beam::rest` after the step. Rapier would put its own rest length
+/// back on the next step, so the body is refused instead of quietly dropping the hysteresis.
+#[test]
+fn rapier_refuses_unload_return() {
+    let text = "bsn 1
+material m stiffness 20000 damping 20 yield_strain 0.02 unload_return 0.5
+node 0 0 1 0 mass 1
+node 1 1 1 0 mass 1
+beam 0 1 m
+";
+    let err = match World::load(step_cfg(), &parse(text).unwrap(), Backend::Rapier, 1) {
+        Ok(_) => panic!("unload_return must be refused"),
+        Err(err) => err,
+    };
+    assert!(
+        err.contains("unload_return"),
+        "refusal should name unload_return, got {err}"
+    );
+    // The same body still runs on the legacy solver, which does apply the shift.
+    crash_sim::Sim::from_body(step_cfg(), &parse(text).unwrap()).expect("legacy accepts unload");
+}
+
+/// The Accent's static crush must come from the beams, not from Rapier's plastic-strain cap
+/// (`edge_plastic_max` 0.95 stops a rest length at 5% of its start). Also record how far a
+/// node is left inside a plane after the wheel-axis correction, which `finish_contacts` does
+/// not project back out.
+#[test]
+fn rapier_accent_crush_is_not_pinned_at_the_plastic_cap() {
+    let cfg = Config {
+        duration: 0.2,
+        dt: 0.001,
+        substeps: 10,
+        gravity: 0.0,
+        tilt: false,
+        drop_height: 0.0,
+        ..Config::default()
+    };
+    let car = body("scenarios/validation_wall.bsn");
+    let mut world = World::load_car(cfg, &car, Backend::Rapier, 1).unwrap();
+    let mut deepest = 0.0_f64;
+    for _ in 0..200 {
+        world.step(Action::coast()).expect("accent stays finite");
+        for p in &world.sim.pos {
+            for pl in &world.sim.planes {
+                deepest = deepest.max(-pl.distance(*p));
+            }
+        }
+    }
+    let min_ratio = world
+        .sim
+        .beams
+        .iter()
+        .zip(&world.sim.rest0)
+        .map(|(b, r0)| b.rest / r0)
+        .fold(f64::INFINITY, f64::min);
+    eprintln!("accent min rest/rest0={min_ratio:.4} max_penetration_m={deepest:.6}");
+    assert!(
+        min_ratio > 0.06,
+        "edge_plastic_max 0.95 is binding: min rest/rest0 {min_ratio}, penetration {deepest} m"
+    );
+    assert!(
+        deepest < 0.002,
+        "a node stayed {deepest} m inside a plane after the step; the wheel-axis correction is not projected back out"
+    );
 }
 
 #[test]

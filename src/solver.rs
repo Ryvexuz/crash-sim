@@ -90,8 +90,16 @@ pub trait Solver {
         false
     }
 
+    /// True when `Sim::apply_unload` can move rest lengths and the solver will keep those
+    /// lengths. A solver that owns the rest lengths itself returns false, and `Sim` refuses
+    /// a body that sets `unload_return` rather than applying the shift and then losing it.
+    fn handles_unload(&self) -> bool {
+        true
+    }
+
     /// Rest length of each beam passed to the last `step`, or None if the solver did not
-    /// change them. `Sim` copies these onto its beams before the break pass.
+    /// change them. `Sim` copies these onto its beams after the break pass, so a break is
+    /// judged against the rest length from before this step's plastic flow.
     fn rest_updates(&self) -> Option<&[f64]> {
         None
     }
