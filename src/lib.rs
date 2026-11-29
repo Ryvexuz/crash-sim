@@ -12,6 +12,7 @@ pub mod collide;
 pub mod format;
 pub mod input;
 pub mod menu;
+pub mod mesh;
 pub mod multi_car;
 pub mod net;
 mod physics;
