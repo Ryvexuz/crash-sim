@@ -153,3 +153,16 @@ for 0.04 s, drops 8.044 mm and the `rpl` text loads back to the same bytes.
 four frames at 10 fps, is an H.264 MP4 of 1710 bytes; decoding it still shows the
 point. CI installs FFmpeg on the Windows runner. An image editor, a timeline and
 generated sound are not in this change.
+
+## Pulse comparison
+
+`analysis` reads a published channel and applies the Stage 6 window: CFC 60 for the
+shape, CFC 180 for the integral, from t = 0 for 0.15 s. On the files in `validation/`:
+
+| | delta-v | peak | peak time | duration | OLC |
+|---|---|---|---|---|---|
+| A, Accent 7504 | 16.1958 m/s | 502.6 m/s² | 0.0314 s | 0.0748 s | 347.8 m/s² |
+| B, Rio 7751 | 16.1451 m/s | 501.2 m/s² | 0.0311 s | 0.0795 s | 321.4 m/s² |
+
+Accent minus Rio, relative to Rio: delta-v +0.31%, peak +0.28%, duration −5.9%, OLC +8.2%.
+These are the reference numbers the pulse report already scores against.
