@@ -21,6 +21,7 @@ pub mod pulse;
 pub mod race;
 pub mod race_hash;
 pub mod reference;
+pub mod replay;
 mod runner;
 pub mod save;
 pub mod settings;
