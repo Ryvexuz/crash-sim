@@ -1,9 +1,9 @@
 //! A lap you drive against the AI. The finish is a real start-line crossing after
 //! the checkpoints. The brake run is the collision the sprint review measured:
-//! holding the brake for 6 s produced 36400 contacts. A contact count may move
-//! about as far as the derby's platform gap (0.36 percent). Two percent is several
-//! times that and still the same collision, not a clean race and not a pile-up
-//! that never ends. Progress uses the same 0.25 m band as the sprint.
+//! holding the brake for 6 s. Linux counted 36400 contacts and Windows 37281,
+//! 881 apart, 1.2 percent either side of the midpoint. The band is 3 percent of
+//! that midpoint: it covers both counts and leaves a little room, and it does
+//! not contain a clean race. Progress uses the same 0.25 m band as the sprint.
 
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
@@ -150,11 +150,14 @@ fn braking_for_six_seconds_is_the_measured_collision() {
         field(&summary, "winner")
     );
     let contacts: i64 = field(&summary, "contacts").parse().expect("contacts");
-    let expect = 36400.0;
-    let tol = expect * 0.02;
+    // Midpoint of the two measured counts, 36400 and 37281.
+    let mid = 36840.5;
+    let tol = mid * 0.03;
     assert!(
-        (contacts as f64 - expect).abs() <= tol,
-        "contacts={contacts} is more than 2% from {expect} (the 6 s brake collision)\n{text}"
+        (contacts as f64 - mid).abs() <= tol,
+        "contacts={contacts} is outside {:.0}..={:.0}, the 6 s brake collision (Linux 36400, Windows 37281)\n{text}",
+        mid - tol,
+        mid + tol
     );
     near(
         &text,

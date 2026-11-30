@@ -227,4 +227,5 @@ to complete the laps wins at that crossing. If the time limit arrives first, the
 car furthest past the line wins, and the contact count is part of the result.
 Driving straight off the oval for 40 s does not count a lap. The AI does, at
 31.403 s, with no contact. Holding the brake for 6 s does not reach the line.
-The AI run into the player: 36400 contacts, and the pole car is still ahead.
+The AI run into the player: 36400 contacts on Linux and 37281 on Windows,
+and the pole car is still ahead.
