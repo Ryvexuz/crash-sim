@@ -65,15 +65,49 @@ impl Studio {
         &self.log
     }
 
+    pub fn positions(&self) -> &[crate::vec3::Vec3] {
+        &self.sim.pos
+    }
+
+    /// Open a project that has wheels. A body without wheels is still accepted.
+    pub fn open_car(path: impl AsRef<Path>, cfg: Config) -> Result<Self, String> {
+        let path = path.as_ref();
+        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let body = format::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::open_car_body(path.display().to_string(), &body, cfg)
+    }
+
+    pub fn open_car_body(path: String, body: &Body, cfg: Config) -> Result<Self, String> {
+        if body.nodes.is_empty() {
+            return Err("the project has no nodes".into());
+        }
+        let sim = Sim::from_car(cfg, body)?;
+        Ok(Self {
+            project: Project {
+                path,
+                nodes: body.nodes.len(),
+                beams: body.beams.len(),
+            },
+            sim,
+            log: Vec::new(),
+        })
+    }
+
     /// Run `steps` output steps. Each step appends one log line and refuses a non-finite state.
     pub fn run(&mut self, steps: u32) -> Result<(), String> {
         for _ in 0..steps {
             self.sim.advance();
             self.sim.check()?;
             let sample = self.sim.sample();
+            let max_x = self
+                .sim
+                .pos
+                .iter()
+                .map(|p| p.x)
+                .fold(f64::NEG_INFINITY, f64::max);
             self.log.push(format!(
-                "t={:.4} min_y={:.6} broken={}",
-                sample.t, sample.min_y, sample.broken_beams
+                "t={:.4} min_y={:.6} max_x={:.6} broken={}",
+                sample.t, sample.min_y, max_x, sample.broken_beams
             ));
         }
         Ok(())
