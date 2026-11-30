@@ -165,8 +165,8 @@ pub fn validate_body(body: &Body) -> Result<()> {
     for (name, k, c, y) in [
         ("chassis", 300000.0, 200.0, 0.02),
         ("cabin", 1000000.0, 8030.0, 0.02),
-        ("crush_front", 35897435.898, 1255.9196, 0.0024),
-        ("crush_rear", 143589743.59, 3436.537867, 0.0024),
+        ("crush_front", 35897435.898, 869.4828, 0.0024),
+        ("crush_rear", 143589743.59, 2379.1416, 0.0024),
     ] {
         let m = body
             .materials

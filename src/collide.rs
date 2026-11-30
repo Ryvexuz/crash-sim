@@ -83,13 +83,14 @@ impl Plane {
 ///    moving out keeps its normal velocity;
 /// 2. velocity along the plane is multiplied by `max(0, 1 - FRICTION_RATE * h)`.
 ///
-/// A barrier does not bounce. Restitution is 0: an approaching node is stopped along the
-/// normal, not kicked back at half its approach speed on every substep. That kick is a
-/// contact artefact. The structure's unloading is the rebound. Velocity along the barrier
-/// still loses the same linear drag as the ground (`FRICTION_RATE`). Replacing that drag
-/// with Coulomb friction at 0.5 was measured on test A: it raised delta-v by about 1.6
-/// percentage points and missed the frozen 6% margin at every damping ratio from 0.015 to
-/// 0.039, so the drag is left as it is.
+/// A barrier treats a slow approach as resting contact. The beams press a node that is
+/// already against the wall by about `a h` each substep. At the Accent front yield force
+/// and h = 0.1 ms that is about 0.23 m/s, just above `REST_SPEED` (0.2), so the ground's
+/// threshold kicked the node back at half speed every substep. `BARRIER_REST_SPEED` is
+/// above that push and far below the 15 m/s impact, so a real hit still uses
+/// `RESTITUTION` and a node held on the wall stops. Velocity along the barrier still
+/// takes the ground's linear drag. Coulomb friction at 0.5 in its place raised test A's
+/// delta-v past the frozen 6% margin at every damping ratio from 0.015 to 0.039.
 pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
     let keep = (1.0 - FRICTION_RATE * h).max(0.0);
     for i in 0..pos.len() {
@@ -99,18 +100,17 @@ pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
                 pos[i] += pl.normal * (-d);
                 let vn = vel[i].dot(pl.normal);
                 let tangent = vel[i] - pl.normal * vn;
-                let new_vn = if is_ground(pl) {
-                    if vn < 0.0 {
-                        if -vn > REST_SPEED {
-                            -vn * RESTITUTION
-                        } else {
-                            0.0
-                        }
+                let rest_speed = if is_ground(pl) {
+                    REST_SPEED
+                } else {
+                    BARRIER_REST_SPEED
+                };
+                let new_vn = if vn < 0.0 {
+                    if -vn > rest_speed {
+                        -vn * RESTITUTION
                     } else {
-                        vn
+                        0.0
                     }
-                } else if vn < 0.0 {
-                    0.0
                 } else {
                     vn
                 };
@@ -119,6 +119,10 @@ pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
         }
     }
 }
+
+/// Inward speed (m/s) below which a barrier contact is resting, not an impact.
+/// See `apply`.
+const BARRIER_REST_SPEED: f64 = 1.0;
 
 /// The starter ground: normal exactly +y. `Plane::new` normalises, so a file plane
 /// `(0, positive, 0)` is this too.

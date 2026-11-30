@@ -585,8 +585,8 @@ fn measurement_a_wall_impulses_include_tyres() {
         expected_compression,
         1e-8,
     );
-    // Independent node wall-only fixture: incoming vx=4, barrier restitution 0
-    // gives outgoing vx=0, m=2 => normal impulse 8 Ns.
+    // Independent node wall-only fixture: incoming vx=4 is an impact, so
+    // restitution 1/2 gives outgoing vx=-2, m=2 => normal impulse 12 Ns.
     let mut node = beam_fixture(0.25, None);
     node.pos[0].x = 1.0;
     node.pos[1].x = -1.0;
@@ -599,7 +599,7 @@ fn measurement_a_wall_impulses_include_tyres() {
     let before = node.vel.clone();
     let wall = node.planes[1];
     collide::apply(&mut node.pos, &mut node.vel, &[wall], measured.h);
-    assert_eq!(node_wall_impulse(&before, &node).unwrap(), 8.0);
+    assert_eq!(node_wall_impulse(&before, &node).unwrap(), 12.0);
     assert!(node_wall_impulse(&[], &node).is_err());
 }
 

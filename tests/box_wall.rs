@@ -91,22 +91,22 @@ fn wall_x() -> Plane {
 }
 
 #[test]
-fn wall_stops_instead_of_bouncing() {
+fn wall_impact_bounces_and_resting_contact_stops() {
     let h = 0.001;
     let keep = (1.0 - FRICTION_RATE * h).max(0.0);
-    // Past the wall (x = 2.01), moving in at 4 m/s with a sideways velocity.
-    // The barrier does not bounce: the normal speed becomes 0. The sideways
-    // speed still takes the linear drag.
+    // Past the wall (x = 2.01), moving in at 4 m/s: a real impact, so the normal
+    // speed reverses at RESTITUTION. The sideways speed takes the linear drag.
     let mut pos = vec![Vec3::new(2.01, 1.0, 1.0)];
     let mut vel = vec![Vec3::new(4.0, 1.0, -2.0)];
     collide::apply(&mut pos, &mut vel, &[wall_x()], h);
     assert!((pos[0].x - 2.0).abs() < 1e-12, "{:?}", pos[0]);
     assert_eq!((pos[0].y, pos[0].z), (1.0, 1.0));
-    assert!(vel[0].x.abs() < 1e-12, "{:?}", vel[0]);
+    assert!((vel[0].x - (-4.0 * RESTITUTION)).abs() < 1e-12, "{:?}", vel[0]);
     assert!((vel[0].y - keep).abs() < 1e-12 && (vel[0].z - (-2.0 * keep)).abs() < 1e-12, "{:?}", vel[0]);
-    // Slower than the ground's REST_SPEED: still no bounce.
+    // 0.5 m/s is above the ground's REST_SPEED and below the barrier resting
+    // threshold, so the node stops instead of bouncing every substep.
     let mut pos = vec![Vec3::new(2.0001, 0.5, 0.5)];
-    let mut vel = vec![Vec3::new(REST_SPEED * 0.5, 0.0, 0.0)];
+    let mut vel = vec![Vec3::new(0.5, 0.0, 0.0)];
     collide::apply(&mut pos, &mut vel, &[wall_x()], h);
     assert!(vel[0].x == 0.0, "{:?}", vel[0]);
     // Moving out of the wall keeps its normal velocity. Only the drag acts.

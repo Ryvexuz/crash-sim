@@ -88,11 +88,11 @@ material crush_rear stiffness 193178973.71864465 damping 3837.9543414706195 yiel
 **Calibration step 8 (t-20261122-084300; docs/STAGE6-M4-M5.md, "Calibration step 8").** The B car files were edited to match A's new crush values (Lazlo 2026-11-22 03:12Z, "edit the test B car files to match. Don't open test B results"; 04:37Z, edits to the three B car files, never results); no B file was run and B's pulse, reference, meta and thresholds were not opened or changed. Lines 4 and 5 of `scenarios/validation_car_b.bsn` (and of `validation_wall_b.bsn`) are now:
 
 ```
-material crush_front stiffness 36795994.99432042 damping 1248.50998 yield_strain 0.0024
-material crush_rear stiffness 147183979.97523147 damping 3484.045399 yield_strain 0.0024
+material crush_front stiffness 36795994.99432042 damping 864.353063 yield_strain 0.0024
+material crush_rear stiffness 147183979.97523147 damping 2412.03143 yield_strain 0.0024
 ```
 
-Step 8 wrote `damping 720.2942193292309` and `damping 2010.026191364057` (P3 = 0.015). The lines above are the same P1 and P2 with P3 = 0.026, A's later damping ratio (`validation/CAR.md`, "Barrier contact"), computed for B's own stiffness and end-node masses. Not a fit to test B.
+Step 8 wrote `damping 720.2942193292309` and `damping 2010.026191364057` (P3 = 0.015). The lines above are the same P1 and P2 with P3 = 0.018, A's later damping ratio (`validation/CAR.md`, "Barrier contact"), computed for B's own stiffness and end-node masses. Not a fit to test B.
 
 Computed as before: A's P1 and P3 of each stage, computed back from A's printed lines (front 7.000000000110004e-05 and 0.01500000336789605, rear 0.0002800000000005 and 0.015000009355318132), for B's own L_c (0.3995 m) and m_c (15.666666666666666 and 30.5 kg), k = P1 E / L_c, c = 2 P3 sqrt(k m_c), with every digit (`scratch/t-20261122-084300/blines.py`, output `blines.txt`). B's rear / front is 3.9999999999442815 against `frozen: crush.rear_to_front_strength` = 4; `cabin` is unchanged. `validation_files_share_crush_physics`, `crush_physics_inside_frozen_ranges`, `crush_rear_stronger_than_front_by_frozen_ratio` and `step8_rear_ratio_four_and_cabin_damping_tenfold` pass on both cars (`scratch/t-20261122-084300/test-3.txt`).
 

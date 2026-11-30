@@ -104,12 +104,12 @@ fn a_stopped_car_is_out_and_the_round_finishes() {
         (7.438..=15.0).contains(&out_t),
         "car 0 out_t={out_t} is outside 7.438..=15 s\n{text}"
     );
-    // Crumple matched on both platforms to the printed digit. 1 mm is the
-    // allowance. Score allowance is 0.001, ten yielded beams: the platforms
-    // differed by one beam on car 0 (0.0001), and car 3 at 0.079 cannot trade
-    // places with car 1 at 0.149 inside that band.
-    let expect_crumple = [0.195471, 0.144304, 0.201074, 0.070692];
-    let expect_score = [0.204021, 0.149204, 0.210674, 0.078992];
+    // Crumple is the Linux release run after barrier resting contact stopped
+    // re-bouncing a node already on a wall. 1 mm is the allowance. Score
+    // allowance is 0.001, ten yielded beams. Car 3 near 0.079 cannot trade
+    // places with car 1 near 0.154 inside that band.
+    let expect_crumple = [0.195471, 0.149112, 0.201096, 0.070558];
+    let expect_score = [0.204071, 0.154112, 0.210696, 0.078758];
     near(
         &text,
         "car 0 crumple_m",
@@ -167,15 +167,15 @@ fn a_stopped_car_is_out_and_the_round_finishes() {
         &text,
         "impulse_kgmps",
         num(&summary, "impulse_kgmps"),
-        79834.0,
-        798.0,
+        83913.655,
+        840.0,
     );
-    near(&text, "player_x", num(&summary, "player_x"), 16.0888, 0.05);
+    near(&text, "player_x", num(&summary, "player_x"), 16.5725, 0.05);
     near(
         &text,
         "player_speed",
         num(&summary, "player_speed"),
-        -0.8959,
+        -0.5053,
         0.05,
     );
 }
