@@ -84,6 +84,7 @@ fn run() -> Result<ExitCode, String> {
     let mut drivers: Vec<Driver> = (0..args.ai).map(|_| Driver::new(params.driver)).collect();
     let mut crumple_max = vec![0.0; n];
     let mut contacts = 0usize;
+    let mut impulse = 0.0;
     let steps = (args.duration / cfg.dt).round() as u32;
     println!("derby cars={n}");
     for step in 0..steps {
@@ -116,6 +117,7 @@ fn run() -> Result<ExitCode, String> {
             Err(_) => return Ok(ExitCode::from(1)),
         };
         contacts += report.contacts;
+        impulse += report.normal_impulse;
         for i in 0..n {
             let now = span(&car, world.sim(i));
             let crumple = starts[i] - now;
@@ -124,8 +126,49 @@ fn run() -> Result<ExitCode, String> {
             }
         }
     }
-    let crumple = crumple_max.iter().copied().fold(0.0, f64::max);
-    println!("derby: ok contacts={contacts} crumple_max_m={crumple:.4}");
+    // A car is out once its front-to-rear shortening passes the noise floor STAGE6
+    // uses to tell a real crush from elastic wobble (0.05 m).
+    const OUT_CRUMPLE: f64 = 0.05;
+    let mut scores = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let sim = world.sim(i);
+        let yielded = sim
+            .beams
+            .iter()
+            .zip(&sim.rest0)
+            .zip(&sim.broken)
+            .filter(|((b, r0), broken)| !**broken && (b.rest - **r0).abs() > 1.0e-9)
+            .count();
+        let broken = sim.broken.iter().filter(|b| **b).count();
+        let score = crumple_max[i] + yielded as f64 * 1.0e-4 + broken as f64 * 0.01;
+        let eliminated = crumple_max[i] >= OUT_CRUMPLE;
+        println!(
+            "car {i} crumple_m={:.6} yielded={yielded} broken={broken} score={score:.6} out={}",
+            crumple_max[i],
+            if eliminated { "yes" } else { "no" }
+        );
+        scores.push(score);
+        out.push(eliminated);
+    }
+    let mut pool: Vec<usize> = (0..n).filter(|&i| !out[i]).collect();
+    if pool.is_empty() {
+        pool = (0..n).collect();
+    }
+    let winner = pool
+        .into_iter()
+        .min_by(|&a, &b| {
+            scores[a]
+                .partial_cmp(&scores[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
+        })
+        .unwrap_or(0);
+    let player = car_state(&car, world.sim(0));
+    println!(
+        "derby: ok winner={winner} score={:.6} contacts={contacts} impulse_kgmps={impulse:.3} player_x={:.4} player_speed={:.4}",
+        scores[winner], player.x, player.speed
+    );
     Ok(ExitCode::SUCCESS)
 }
 

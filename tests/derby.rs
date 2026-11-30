@@ -1,8 +1,8 @@
-//! Stage 7, the second game: a demolition derby on the same car solver, with no track.
+//! Stage 7 derby: damage from the solver, elimination, and a winner the player's script can change.
 
 use std::process::Command;
 
-fn derby(duration: &str) -> std::process::Output {
+fn derby(input: &str, duration: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_derby"))
         .args([
             "--arena",
@@ -12,7 +12,7 @@ fn derby(duration: &str) -> std::process::Output {
             "--ai",
             "3",
             "--input",
-            "scenarios/derby/player.input",
+            input,
             "--duration",
             duration,
             "--ai-params",
@@ -22,9 +22,18 @@ fn derby(duration: &str) -> std::process::Output {
         .expect("run derby")
 }
 
+const ROUND: &str = "\
+derby cars=4
+car 0 crumple_m=0.152770 yielded=51 broken=0 score=0.157870 out=yes
+car 1 crumple_m=0.008680 yielded=11 broken=0 score=0.009780 out=no
+car 2 crumple_m=0.117949 yielded=53 broken=0 score=0.123249 out=yes
+car 3 crumple_m=0.008679 yielded=11 broken=0 score=0.009779 out=no
+derby: ok winner=3 score=0.009779 contacts=9006 impulse_kgmps=11180.144 player_x=7.9927 player_speed=9.0082
+";
+
 #[test]
-fn three_ai_cars_and_the_player_share_an_arena() {
-    let out = derby("3");
+fn the_round_eliminates_two_cars_and_names_a_winner() {
+    let out = derby("scenarios/derby/player.input", "3");
     let text = String::from_utf8(out.stdout).unwrap();
     let err = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -32,26 +41,35 @@ fn three_ai_cars_and_the_player_share_an_arena() {
         "exit {:?}\n{text}\n{err}",
         out.status.code()
     );
-    assert!(text.starts_with("derby cars=4\n"), "{text}");
-    let last = text.lines().last().unwrap_or("");
-    assert!(last.starts_with("derby: ok contacts="), "{text}");
-    let contacts: usize = last
-        .split("contacts=")
-        .nth(1)
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    eprintln!("{last}");
-    assert!(contacts > 0, "the cars never touched\n{text}");
-
-    let again = derby("3");
+    assert_eq!(text, ROUND, "the locked round changed");
+    let again = derby("scenarios/derby/player.input", "3");
     assert_eq!(
         again.stdout,
         text.as_bytes(),
         "the same round was not deterministic"
+    );
+}
+
+#[test]
+fn the_player_script_changes_where_car_0_ends() {
+    let out = derby("scenarios/derby/coast.input", "1");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.success(),
+        "exit {:?}\n{text}\n{err}",
+        out.status.code()
+    );
+    let line = text.lines().last().unwrap_or("");
+    let x = line
+        .split("player_x=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse::<f64>().ok())
+        .expect(line);
+    assert!(
+        x < 0.0,
+        "braking from x=-10 should not drive across the arena, player_x={x}"
     );
 }
 

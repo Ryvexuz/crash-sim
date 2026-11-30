@@ -191,6 +191,11 @@ picture. The stage 4 rasterizer is not in this repo; the picture is the viewport
 
 `derby` is a second game on the same car solver: four cars in a walled arena, no
 track and no laps. The player follows an input script and three cars use the
-pure-pursuit driver aimed at the nearest other car. A 3 s round reports
-`derby: ok contacts=9006 crumple_max_m=0.1528`. The same round run twice prints
-the same text. `cargo run` still means `crash-sim`.
+pure-pursuit driver aimed at the nearest other car. A car's score is its
+front-to-rear shortening plus 0.0001 per yielded beam. It is out at 0.05 m of
+shortening. The winner is the lowest score among the cars still in. A 3 s round
+eliminates cars 0 and 2 and names car 3 the winner, with score 0.009779, 9006
+contacts and 11180.144 kg m/s of normal impulse. The player's script puts car 0
+at x = 7.9927 m; holding the brake instead leaves it on the negative side of
+the arena. The same round run twice prints the same text. `cargo run` still
+means `crash-sim`.

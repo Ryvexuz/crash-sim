@@ -77,6 +77,8 @@ pub struct StepReport {
     pub candidates: usize,
     pub contacts: usize,
     pub impulses: usize,
+    /// Sum of applied normal-impulse magnitudes, kg m/s.
+    pub normal_impulse: f64,
 }
 
 pub struct MultiSim {
@@ -238,6 +240,7 @@ impl MultiSim {
                 report.candidates += contact.candidates;
                 report.contacts += contact.contacts;
                 report.impulses += contact.impulses;
+                report.normal_impulse += contact.normal_impulse;
             }
             for sim in &mut self.cars {
                 if sim.first_contact_s.is_none() && collide::any_at_or_behind(&sim.pos, &sim.planes)
