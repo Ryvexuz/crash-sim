@@ -54,11 +54,26 @@ fn the_round_eliminates_two_cars_and_names_a_winner() {
 /// for 5 s after a real contact, and is out by the stop rule. Crush stays near
 /// 0.20 m. Car 3, still in, wins.
 ///
-/// Linux and Windows do not print the same yielded-beam count or contact sum
-/// after the first half-step retry (one beam, 432 contacts, 16 mm, 0.02 m/s on
-/// the run that failed Windows CI). The checks below cover both of those
-/// results. The 3 s prefix of this script is still locked exactly, and it is
-/// the same text on Windows.
+/// The 3 s prefix of this script is still locked byte for byte, and that text
+/// is the same on Windows, so the round agrees until the contact gets dense.
+/// A refused sweep, motion bound or penetration rolls the substep back and
+/// runs it as two half steps (`MultiSim::substep_or_split`), down to 1/65536.
+/// Steer and heading go through `sin` and `cos` (`vehicle::Car` and the AI
+/// driver), and those results are not the same bits on Linux and Windows.
+/// One extra split is enough: the later contacts are a different history.
+/// Release runs of this 15 s round:
+///
+/// | | out_t | player_x | player_speed | contacts | impulse |
+/// |---|---|---|---|---|---|
+/// | Linux | 14.0730 s | 16.5725 m | -0.5053 m/s | 126191 | 83913.655 |
+/// | Windows (CI 46507835002) | 14.0780 s | 16.3158 m | -0.2295 m/s | 123880 | 83227.145 |
+///
+/// The knockout does not move. Both declare car 0 out on `stop` at 14.07 s,
+/// leave the other three in, and give the win to car 3 at score 0.078758.
+/// Crumple agrees to 0.5 mm and the scores to one yielded beam. Final position
+/// and speed are the free drift after that split, 0.26 m and 0.28 m/s apart,
+/// so they are not pinned. The 3 s lock is what would catch a contact change
+/// that moved the round before the split.
 ///
 /// Ignored in the debug suite: one debug run is about 15 minutes. CI runs this
 /// test in release.
@@ -104,10 +119,17 @@ fn a_stopped_car_is_out_and_the_round_finishes() {
         (7.438..=15.0).contains(&out_t),
         "car 0 out_t={out_t} is outside 7.438..=15 s\n{text}"
     );
-    // Crumple is the Linux release run after barrier resting contact stopped
-    // re-bouncing a node already on a wall. 1 mm is the allowance. Score
-    // allowance is 0.001, ten yielded beams. Car 3 near 0.079 cannot trade
-    // places with car 1 near 0.154 inside that band.
+    // Both release runs stop the player at 14.07 s (Linux 14.0730, Windows
+    // 14.0780). 0.02 s covers that 5 ms gap. It is not the whole legal window.
+    assert!(
+        (14.05..=14.10).contains(&out_t),
+        "car 0 out_t={out_t} is outside 14.05..=14.10 s\n{text}"
+    );
+    // Crumple of the two release runs agrees to 0.5 mm (car 1: Linux 0.149112,
+    // Windows 0.149588), inside the 1 mm band around the Linux run. Score
+    // allowance is 0.001, ten yielded beams: the platforms differ by one beam
+    // on car 0 (Linux 0.204071, Windows 0.203971). Car 3 at 0.078758 cannot
+    // trade places with car 1 near 0.154 inside that band.
     let expect_crumple = [0.195471, 0.149112, 0.201096, 0.070558];
     let expect_score = [0.204071, 0.154112, 0.210696, 0.078758];
     near(
@@ -161,22 +183,16 @@ fn a_stopped_car_is_out_and_the_round_finishes() {
     let contacts: u64 = field(&summary, "contacts").parse().expect("contacts");
     assert!(
         (100_000..150_000).contains(&contacts),
-        "contacts={contacts}, expected 100000..150000 (Linux 120265, Windows 120697)\n{text}"
+        "contacts={contacts}, expected 100000..150000 (Linux 126191, Windows 123880)\n{text}"
     );
+    // Linux 83913.655, Windows 83227.145, 687 apart. The existing 1% band
+    // (840) already covers both, so it stays.
     near(
         &text,
         "impulse_kgmps",
         num(&summary, "impulse_kgmps"),
         83913.655,
         840.0,
-    );
-    near(&text, "player_x", num(&summary, "player_x"), 16.5725, 0.05);
-    near(
-        &text,
-        "player_speed",
-        num(&summary, "player_speed"),
-        -0.5053,
-        0.05,
     );
 }
 
