@@ -179,19 +179,10 @@ Agent status, a mesh panel and a phone view are not in this change.
 
 ## Full pipeline
 
-`pipeline::run` does one pass on a car file. It extrudes the nose of the body mesh,
-opens the car in a studio session, runs the steps, renders each step, and encodes
-an H.264 MP4. On `scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms with
-10 substeps, extrude 0.05 m:
-
-| part | result |
-|---|---|
-| nose after the extrude | 2.153 m |
-| max x, first step to last | 2.118611 m to 2.145753 m (+27.1 mm) |
-| simulate | 3.27 ms |
-| render 6 frames | 0.17 ms |
-| encode | 71.55 ms, 2383 byte H.264, 64×64, 6 frames |
-
-The encode is the slow part. It is FFmpeg starting up for six small frames, so it
-was left as it is. The stage 4 rasterizer is not in this repo; the picture is the
-viewport.
+`pipeline::run` extrudes the nose, adds those vertices as nodes and their new edges
+as beams, then steps that body and films those nodes. On
+`scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms with 10 substeps,
+extrude 0.05 m: the body grows from 48 nodes to 56. Nose node 48 starts at
+2.153000 m, the edited length, and the step takes it to 2.118297 m. The first
+frame is the render of those 56 nodes, and dropping the 8 nose nodes changes the
+picture. The stage 4 rasterizer is not in this repo; the picture is the viewport.
