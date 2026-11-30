@@ -3,7 +3,13 @@
 //! The player follows an input script, or `--live` lines (`throttle brake steer`) read after
 //! each `obs` line. Each AI car uses the pure-pursuit driver aimed at the nearest other car.
 //! A car is out at 0.5 m of front-to-rear shortening, or when it has stayed under 0.5 m/s for
-//! 5 s after its first contact. An out car is no longer driven: it is held on the brake.
+//! 5 s after its first contact. An out car is no longer driven: throttle, brake and steer
+//! are all zero. A full brake while the cars are still in contact is a sweep the contact
+//! solver refuses. A refused sweep, motion bound or penetration rolls that substep
+//! back and retries it at half the step, down to 1/65536, without changing the contact
+//! predicate or the penetration limit. A node the impulse would push through an arena
+//! plane is put back on that plane: it is already on the plane, so no smaller step
+//! stays in front.
 
 use crash_sim::ai::{CarState, Driver};
 use crash_sim::ai_params;
@@ -36,6 +42,8 @@ struct Args {
     live: bool,
     duration: f64,
     params: String,
+    dt: f64,
+    substeps: u32,
 }
 
 fn run() -> Result<ExitCode, String> {
@@ -65,8 +73,8 @@ fn run() -> Result<ExitCode, String> {
 
     let cfg = Config {
         duration: args.duration,
-        dt: 0.001,
-        substeps: 10,
+        dt: args.dt,
+        substeps: args.substeps,
         gravity: 9.81,
         tilt: false,
         drop_height: 0.0,
@@ -118,7 +126,7 @@ fn run() -> Result<ExitCode, String> {
             if let Some(input) = live_in.as_mut() {
                 let _ = read_live(input)?;
             }
-            (0.0, 1.0, 0.0)
+            (0.0, 0.0, 0.0)
         } else if let Some(input) = live_in.as_mut() {
             read_live(input)?
         } else {
@@ -131,9 +139,11 @@ fn run() -> Result<ExitCode, String> {
         });
         for i in 1..n {
             if out[i] {
+                // Drop the drive. A full brake while the cars are still in the
+                // contact band is the sweep the contact solver refuses.
                 controls.push(CarControls {
                     throttle: 0.0,
-                    brake: 1.0,
+                    brake: 0.0,
                     steer: 0.0,
                 });
                 continue;
@@ -148,8 +158,13 @@ fn run() -> Result<ExitCode, String> {
                 steer: c.steer,
             });
         }
-        let report = world.advance(&controls).map_err(|e| {
-            println!("derby: FAIL at t={t:.4} {e}");
+        let report = world.advance_on_sweep(&controls).map_err(|e| {
+            let cr: Vec<String> = crumple_max
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("c{i}={c:.4}"))
+                .collect();
+            println!("derby: FAIL at t={t:.4} {} {e}", cr.join(" "));
             e.to_string()
         });
         let report = match report {
@@ -158,7 +173,7 @@ fn run() -> Result<ExitCode, String> {
         };
         contacts += report.contacts;
         impulse += report.normal_impulse;
-        for key in world.last_impulse_keys() {
+        for key in world.step_impulse_keys() {
             if key.source_car < n {
                 touched[key.source_car] = true;
             }
@@ -247,6 +262,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut live = false;
     let mut duration = None;
     let mut params = None;
+    let mut dt = 0.001;
+    let mut substeps = 10u32;
     let mut args = args;
     while let Some(flag) = args.next() {
         if flag == "--live" {
@@ -282,6 +299,24 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
                 duration = Some(t);
             }
             "--ai-params" => params = Some(value),
+            "--dt" => {
+                let v: f64 = value
+                    .parse()
+                    .map_err(|_| format!("--dt {value} is not a number"))?;
+                if !(v.is_finite() && v > 0.0) {
+                    return Err("--dt must be a finite number greater than 0".into());
+                }
+                dt = v;
+            }
+            "--substeps" => {
+                let v: u32 = value
+                    .parse()
+                    .map_err(|_| format!("--substeps {value} is not a count"))?;
+                if v == 0 {
+                    return Err("--substeps must be at least 1".into());
+                }
+                substeps = v;
+            }
             other => return Err(format!("{other}: unknown flag")),
         }
     }
@@ -299,6 +334,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         live,
         duration: duration.ok_or("--duration is required")?,
         params: params.ok_or("--ai-params is required")?,
+        dt,
+        substeps,
     })
 }
 

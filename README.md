@@ -194,9 +194,13 @@ track and no laps. The player follows an input script and three cars use the
 pure-pursuit driver aimed at the nearest other car. A car's score is its
 front-to-rear shortening plus 0.0001 per yielded beam. It is out at 0.5 m of
 shortening, or after 5 s under 0.5 m/s once it has been in a contact. An out car
-is held on the brake. The winner is the lowest score among the cars still in.
-A 3 s scripted round does not reach 0.5 m, so nobody is out, and car 3 wins with
-score 0.009779, 9006 contacts and 11180.144 kg m/s of normal impulse. `--live`
+is no longer driven (throttle, brake and steer are zero; a full brake while the
+cars are still in contact is a sweep the contact solver refuses). The winner is
+the lowest score among the cars still in. A 3 s scripted round does not reach
+either knockout, so nobody is out, and car 3 wins with score 0.009779, 9006
+contacts and 11180.144 kg m/s of normal impulse. The same script to 15 s brakes
+the player from 8 s; the player stays under 0.5 m/s for 5 s and is out, and car
+3 still wins, with score 0.078992. `--live`
 prints an `obs` line each step and reads `throttle brake steer`. Holding the
 brake on that stream for the same 3 s makes car 0 the winner, with 0 contacts
 and the player still at x = -10 m. `cargo run` still means `crash-sim`.

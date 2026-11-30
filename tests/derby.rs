@@ -50,6 +50,35 @@ fn the_round_eliminates_two_cars_and_names_a_winner() {
     );
 }
 
+const KNOCKOUT: &str = "\
+derby cars=4
+car 0 crumple_m=0.195471 yielded=85 broken=0 score=0.203971 out=yes
+car 1 crumple_m=0.144304 yielded=49 broken=0 score=0.149204 out=no
+car 2 crumple_m=0.201074 yielded=96 broken=0 score=0.210674 out=no
+car 3 crumple_m=0.070692 yielded=83 broken=0 score=0.078992 out=no
+derby: ok winner=3 score=0.078992 contacts=120265 impulse_kgmps=79820.408 player_x=16.0968 player_speed=-0.8861
+";
+
+/// The player brakes from 8 s. By 14.049 s that car has been under 0.5 m/s for
+/// 5 s after a real contact, so it is out. Crush stays near 0.20 m, under the
+/// 0.5 m crush knockout. The round then finishes with a winner still in.
+#[test]
+fn a_stopped_car_is_out_and_the_round_finishes() {
+    let out = derby("scenarios/derby/player.input", "15");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.success(),
+        "exit {:?}\n{text}\n{err}",
+        out.status.code()
+    );
+    assert!(
+        text.contains("car 0 crumple_m=0.195471 yielded=85 broken=0 score=0.203971 out=yes"),
+        "the out branch did not run:\n{text}"
+    );
+    assert_eq!(text, KNOCKOUT, "the locked knockout round changed");
+}
+
 #[test]
 fn the_player_script_changes_where_car_0_ends() {
     let out = derby("scenarios/derby/coast.input", "1");

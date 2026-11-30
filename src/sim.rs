@@ -121,6 +121,19 @@ pub struct BreakEvent {
     pub strain: f64,
 }
 
+/// Chassis, beam and wheel state a substep writes. The legacy solver keeps no
+/// state of its own beyond `pos` and `vel`.
+pub(crate) struct DynamicsCheckpoint {
+    pos: Vec<Vec3>,
+    vel: Vec<Vec3>,
+    beams: Vec<Beam>,
+    broken: Vec<bool>,
+    breaks: Vec<BreakEvent>,
+    yield_refused: Vec<usize>,
+    car: Option<vehicle::Car>,
+    first_contact_s: Option<f64>,
+}
+
 pub struct Sim {
     pub cfg: Config,
     pub pos: Vec<Vec3>,
@@ -650,13 +663,16 @@ impl Sim {
     ///     crushed ((len - rest) / rest0 < -t): rest' = len + y rest0    so that k (len - rest') = -k y rest0
     /// Tension returns the strain to the yield limit (perfectly plastic, as before). Compression
     /// flows at the constant force k y rest0 (task t-20261122-013607): the old compressive rule,
-    /// rest' = len / (1 - y), let the force k y len / (1 - y) fall as the beam crushed. A beam
-    /// whose strain s is NaN never yields. Positions and velocities are untouched, and
-    /// |len - rest'| < |len - rest| (in compression rest - len > t rest0 > y rest0 = rest' - len),
-    /// so the stored elastic energy only goes down. A beam whose new rest length would not be a
-    /// positive finite number, or whose length is below 1e-12 m (where the force step skips it
-    /// too), keeps its rest length and its index goes into `yield_refused`. Returns how many
-    /// beams yielded. Breaking (`apply_breaks`) still measures strain against the current rest.
+    /// rest' = len / (1 - y), let the force k y len / (1 - y) fall as the beam crushed. Once
+    /// `len + y rest0` would put `(rest - len) / rest` above 0.49, the rest is held at
+    /// `len / 0.51` so a folded member stays inside `MAX_STRAIN_LIMIT` (0.5). The same hold
+    /// runs when the beam is already past that room and this step's shortening is under one
+    /// yield increment. A beam whose strain s is NaN never yields. Positions and velocities
+    /// are untouched. The new rest is closer to `len` than the old one, so the stored elastic
+    /// energy only goes down. A beam whose new rest length would not be a positive finite
+    /// number, or whose length is below 1e-12 m (where the force step skips it too), keeps its
+    /// rest length and its index goes into `yield_refused`. Returns how many beams yielded.
+    /// Breaking (`apply_breaks`) still measures strain against the current rest.
     pub fn apply_yield(&mut self) -> usize {
         let mut yielded = 0;
         for (i, bm) in self.beams.iter_mut().enumerate() {
@@ -674,7 +690,12 @@ impl Sim {
             // flow: it puts len above rest (1 - t) (1 + 5e-10), so len - rest > -t rest0 +
             // 5e-11 rest >= -t rest0 + 2.5e-11 rest0 (t <= 0.9), far beyond the few 1e-16 rest0
             // rounding of (len - rest) / rest0. Anything else, NaN included, takes the exact path.
-            if bm.rest <= rest0 && bm.rest >= 0.5 * rest0 && clearly_within(d.dot(d), bm.rest, t) {
+            // The shortcut has to stay inside the 0.49 strain room as well as the yield
+            // band. A yield strain above that room (the sweep uses 0.5) would otherwise
+            // skip a beam whose reported strain already needs the hold below.
+            let band = t.min(0.49);
+            if bm.rest <= rest0 && bm.rest >= 0.5 * rest0 && clearly_within(d.dot(d), bm.rest, band)
+            {
                 continue;
             }
             let len = d.length();
@@ -683,10 +704,22 @@ impl Sim {
             if strain.is_nan() {
                 continue;
             }
+            // A beam crushed shorter than about one yield length has plateau rest
+            // `len + y rest0` so close to `len` that `(rest - len) / rest` exceeds
+            // `MAX_STRAIN_LIMIT` (0.5). That reading is the folded member, not an
+            // exploded step. Hold the rest so the reported strain stays at 0.49;
+            // the force is still the plateau until the beam is that short, and only
+            // the last yield-length leaves it. The same hold applies when the beam
+            // has already flowed and then shortens by less than one more yield step.
+            let strain_room = 0.49;
+            let crushed = (len - bm.rest) / rest0 < -t;
+            let past_room = bm.rest > len && (bm.rest - len) / bm.rest > strain_room;
             let new_rest = if strain > t {
                 len / (1.0 + y)
-            } else if (len - bm.rest) / rest0 < -t {
-                len + y * rest0
+            } else if crushed || past_room {
+                let plateau = len + y * rest0;
+                let held = len / (1.0 - strain_room);
+                plateau.min(held)
             } else {
                 continue;
             };
@@ -700,6 +733,30 @@ impl Sim {
             yielded += 1;
         }
         yielded
+    }
+
+    pub(crate) fn dynamics_checkpoint(&self) -> DynamicsCheckpoint {
+        DynamicsCheckpoint {
+            pos: self.pos.clone(),
+            vel: self.vel.clone(),
+            beams: self.beams.clone(),
+            broken: self.broken.clone(),
+            breaks: self.breaks.clone(),
+            yield_refused: self.yield_refused.clone(),
+            car: self.car.clone(),
+            first_contact_s: self.first_contact_s,
+        }
+    }
+
+    pub(crate) fn restore_dynamics(&mut self, saved: &DynamicsCheckpoint) {
+        self.pos.clone_from(&saved.pos);
+        self.vel.clone_from(&saved.vel);
+        self.beams.clone_from(&saved.beams);
+        self.broken.clone_from(&saved.broken);
+        self.breaks.clone_from(&saved.breaks);
+        self.yield_refused.clone_from(&saved.yield_refused);
+        self.car.clone_from(&saved.car);
+        self.first_contact_s = saved.first_contact_s;
     }
 
     /// One complete substep: integrate (including contacts), breaks, yield, then unload.
