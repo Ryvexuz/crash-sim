@@ -18,6 +18,7 @@ pub mod mesh;
 pub mod multi_car;
 pub mod net;
 mod physics;
+pub mod pipeline;
 pub mod pulse;
 pub mod race;
 pub mod race_hash;

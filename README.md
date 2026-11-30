@@ -176,3 +176,22 @@ with no studio session. Opening `scenarios/cube.bsn` (8 nodes, 28 beams) and run
 from 1.999460 m at 0.01 s to 1.987492 m at 0.05 s. A camera at (0, 2.5, 6) looking
 at (0, 2.5, 0) draws the body into a 64×64 frame.
 Agent status, a mesh panel and a phone view are not in this change.
+
+## Full pipeline
+
+`pipeline::run` does one pass on a car file. It extrudes the nose of the body mesh,
+opens the car in a studio session, runs the steps, renders each step, and encodes
+an H.264 MP4. On `scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms with
+10 substeps, extrude 0.05 m:
+
+| part | result |
+|---|---|
+| nose after the extrude | 2.153 m |
+| max x, first step to last | 2.118611 m to 2.145753 m (+27.1 mm) |
+| simulate | 3.27 ms |
+| render 6 frames | 0.17 ms |
+| encode | 71.55 ms, 2383 byte H.264, 64×64, 6 frames |
+
+The encode is the slow part. It is FFmpeg starting up for six small frames, so it
+was left as it is. The stage 4 rasterizer is not in this repo; the picture is the
+viewport.
