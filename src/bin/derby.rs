@@ -1,7 +1,9 @@
 //! Demolition derby: cars in a walled arena, no track and no laps.
 //!
-//! The player follows an input script. Each AI car uses the pure-pursuit driver aimed at the
-//! nearest other car. Damage is how much the front-to-rear distance shortens.
+//! The player follows an input script, or `--live` lines (`throttle brake steer`) read after
+//! each `obs` line. Each AI car uses the pure-pursuit driver aimed at the nearest other car.
+//! A car is out at 0.5 m of front-to-rear shortening, or when it has stayed under 0.5 m/s for
+//! 5 s after its first contact. An out car is no longer driven: it is held on the brake.
 
 use crash_sim::ai::{CarState, Driver};
 use crash_sim::ai_params;
@@ -13,6 +15,7 @@ use crash_sim::vec3::Vec3;
 use crash_sim::{Config, Sim};
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -29,7 +32,8 @@ struct Args {
     arena: String,
     body: String,
     ai: usize,
-    input: String,
+    input: Option<String>,
+    live: bool,
     duration: f64,
     params: String,
 }
@@ -42,10 +46,18 @@ fn run() -> Result<ExitCode, String> {
         return Err("the car needs front and rear groups".into());
     }
     car.planes.extend(arena.planes);
-    let script = Script::parse(
-        &fs::read_to_string(&args.input).map_err(|e| format!("{}: {e}", args.input))?,
-    )
-    .map_err(|e| format!("{}: {e}", args.input))?;
+    let script = match &args.input {
+        Some(path) => Some(
+            Script::parse(&fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)
+                .map_err(|e| format!("{path}: {e}"))?,
+        ),
+        None => None,
+    };
+    let mut live_in = if args.live {
+        Some(BufReader::new(std::io::stdin()))
+    } else {
+        None
+    };
     let params = ai_params::parse(
         &fs::read_to_string(&args.params).map_err(|e| format!("{}: {e}", args.params))?,
     )
@@ -85,19 +97,47 @@ fn run() -> Result<ExitCode, String> {
     let mut crumple_max = vec![0.0; n];
     let mut contacts = 0usize;
     let mut impulse = 0.0;
+    // Stage 7 knockout: 0.5 m of crush, or under 0.5 m/s for 5 s after first contact.
+    const OUT_CRUMPLE: f64 = 0.5;
+    const OUT_SPEED: f64 = 0.5;
+    const OUT_STOP_S: f64 = 5.0;
+    let mut out = vec![false; n];
+    let mut touched = vec![false; n];
+    let mut slow_s = vec![0.0; n];
     let steps = (args.duration / cfg.dt).round() as u32;
     println!("derby cars={n}");
+    let _ = std::io::stdout().flush();
     for step in 0..steps {
         let t = step as f64 * cfg.dt;
+        let states: Vec<CarState> = (0..n).map(|i| car_state(&car, world.sim(i))).collect();
+        if live_in.is_some() {
+            print_obs(t, &states, &crumple_max, &out);
+        }
         let mut controls = Vec::with_capacity(n);
-        let player = script_at(&script, t);
+        let player = if out[0] {
+            if let Some(input) = live_in.as_mut() {
+                let _ = read_live(input)?;
+            }
+            (0.0, 1.0, 0.0)
+        } else if let Some(input) = live_in.as_mut() {
+            read_live(input)?
+        } else {
+            script_at(script.as_ref().unwrap(), t)
+        };
         controls.push(CarControls {
             throttle: player.0,
             brake: player.1,
             steer: player.2,
         });
-        let states: Vec<CarState> = (0..n).map(|i| car_state(&car, world.sim(i))).collect();
         for i in 1..n {
+            if out[i] {
+                controls.push(CarControls {
+                    throttle: 0.0,
+                    brake: 1.0,
+                    steer: 0.0,
+                });
+                continue;
+            }
             let (ox, oz) = nearest_other(&states, i);
             let path = [(states[i].x, states[i].z), (ox, oz)];
             let speed = [8.0, 8.0];
@@ -118,19 +158,32 @@ fn run() -> Result<ExitCode, String> {
         };
         contacts += report.contacts;
         impulse += report.normal_impulse;
+        for key in world.last_impulse_keys() {
+            if key.source_car < n {
+                touched[key.source_car] = true;
+            }
+            if key.target_car < n {
+                touched[key.target_car] = true;
+            }
+        }
         for i in 0..n {
             let now = span(&car, world.sim(i));
             let crumple = starts[i] - now;
             if crumple > crumple_max[i] {
                 crumple_max[i] = crumple;
             }
+            let speed = car_state(&car, world.sim(i)).speed.abs();
+            if touched[i] && speed < OUT_SPEED {
+                slow_s[i] += cfg.dt;
+            } else {
+                slow_s[i] = 0.0;
+            }
+            if crumple_max[i] >= OUT_CRUMPLE || slow_s[i] >= OUT_STOP_S {
+                out[i] = true;
+            }
         }
     }
-    // A car is out once its front-to-rear shortening passes the noise floor STAGE6
-    // uses to tell a real crush from elastic wobble (0.05 m).
-    const OUT_CRUMPLE: f64 = 0.05;
     let mut scores = Vec::with_capacity(n);
-    let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let sim = world.sim(i);
         let yielded = sim
@@ -142,14 +195,13 @@ fn run() -> Result<ExitCode, String> {
             .count();
         let broken = sim.broken.iter().filter(|b| **b).count();
         let score = crumple_max[i] + yielded as f64 * 1.0e-4 + broken as f64 * 0.01;
-        let eliminated = crumple_max[i] >= OUT_CRUMPLE;
+        let eliminated = out[i];
         println!(
             "car {i} crumple_m={:.6} yielded={yielded} broken={broken} score={score:.6} out={}",
             crumple_max[i],
             if eliminated { "yes" } else { "no" }
         );
         scores.push(score);
-        out.push(eliminated);
     }
     let mut pool: Vec<usize> = (0..n).filter(|&i| !out[i]).collect();
     if pool.is_empty() {
@@ -192,10 +244,18 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut body = None;
     let mut ai = None;
     let mut input = None;
+    let mut live = false;
     let mut duration = None;
     let mut params = None;
     let mut args = args;
     while let Some(flag) = args.next() {
+        if flag == "--live" {
+            if live {
+                return Err("--live: repeated flag".into());
+            }
+            live = true;
+            continue;
+        }
         let value = args
             .next()
             .ok_or_else(|| format!("{flag}: missing value"))?;
@@ -225,14 +285,72 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             other => return Err(format!("{other}: unknown flag")),
         }
     }
+    if live && input.is_some() {
+        return Err("pass --live or --input, not both".into());
+    }
+    if !live && input.is_none() {
+        return Err("--input or --live is required".into());
+    }
     Ok(Args {
         arena: arena.ok_or("--arena is required")?,
         body: body.ok_or("--body is required")?,
         ai: ai.ok_or("--ai is required")?,
-        input: input.ok_or("--input is required")?,
+        input,
+        live,
         duration: duration.ok_or("--duration is required")?,
         params: params.ok_or("--ai-params is required")?,
     })
+}
+
+fn print_obs(t: f64, states: &[CarState], crumple: &[f64], out: &[bool]) {
+    let mut line = format!("obs t={t:.4}");
+    for (i, s) in states.iter().enumerate() {
+        line.push_str(&format!(
+            " c{i} x={:.4} z={:.4} spd={:.4} cr={:.6} out={}",
+            s.x,
+            s.z,
+            s.speed,
+            crumple[i],
+            if out[i] { 1 } else { 0 }
+        ));
+    }
+    println!("{line}");
+    let _ = std::io::stdout().flush();
+}
+
+fn read_live(input: &mut impl BufRead) -> Result<(f64, f64, f64), String> {
+    let mut line = String::new();
+    let n = input
+        .read_line(&mut line)
+        .map_err(|e| format!("reading a live control: {e}"))?;
+    if n == 0 {
+        return Err("live control ended before the round".into());
+    }
+    if line.contains('\r') {
+        return Err("live control: a carriage return is not allowed".into());
+    }
+    let f: Vec<&str> = line.split_whitespace().collect();
+    if f.len() != 3 {
+        return Err(format!(
+            "live control is `throttle brake steer`, found {} fields",
+            f.len()
+        ));
+    }
+    let mut v = [0.0; 3];
+    for (k, tok) in f.iter().enumerate() {
+        v[k] = tok
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("live control: `{tok}` is not a finite number"))?;
+    }
+    if !(-1.0..=1.0).contains(&v[0])
+        || !(0.0..=1.0).contains(&v[1])
+        || !(-1.0..=1.0).contains(&v[2])
+    {
+        return Err("live control is outside throttle -1..1, brake 0..1, steer -1..1".into());
+    }
+    Ok((v[0], v[1], v[2]))
 }
 
 fn script_at(script: &Script, t: f64) -> (f64, f64, f64) {

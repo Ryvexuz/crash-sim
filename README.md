@@ -192,10 +192,11 @@ picture. The stage 4 rasterizer is not in this repo; the picture is the viewport
 `derby` is a second game on the same car solver: four cars in a walled arena, no
 track and no laps. The player follows an input script and three cars use the
 pure-pursuit driver aimed at the nearest other car. A car's score is its
-front-to-rear shortening plus 0.0001 per yielded beam. It is out at 0.05 m of
-shortening. The winner is the lowest score among the cars still in. A 3 s round
-eliminates cars 0 and 2 and names car 3 the winner, with score 0.009779, 9006
-contacts and 11180.144 kg m/s of normal impulse. The player's script puts car 0
-at x = 7.9927 m; holding the brake instead leaves it on the negative side of
-the arena. The same round run twice prints the same text. `cargo run` still
-means `crash-sim`.
+front-to-rear shortening plus 0.0001 per yielded beam. It is out at 0.5 m of
+shortening, or after 5 s under 0.5 m/s once it has been in a contact. An out car
+is held on the brake. The winner is the lowest score among the cars still in.
+A 3 s scripted round does not reach 0.5 m, so nobody is out, and car 3 wins with
+score 0.009779, 9006 contacts and 11180.144 kg m/s of normal impulse. `--live`
+prints an `obs` line each step and reads `throttle brake steer`. Holding the
+brake on that stream for the same 3 s makes car 0 the winner, with 0 contacts
+and the player still at x = -10 m. `cargo run` still means `crash-sim`.
