@@ -207,3 +207,14 @@ one platform's text. `--live`
 prints an `obs` line each step and reads `throttle brake steer`. Holding the
 brake on that stream for the same 3 s makes car 0 the winner, with 0 contacts
 and the player still at x = -10 m. `cargo run` still means `crash-sim`.
+
+## Sprint
+
+`sprint` is a race you drive against the AI on a track. You start on pole. Each
+AI car is one grid gap further back and follows the centreline with the same
+pure-pursuit driver as the AI race. Every 0.02 s you take a script line, or a
+`--live` line of `throttle brake steer` after an `obs` line. At the flag the
+winner is the car furthest past the start line. On the oval, full throttle for
+8 s puts the player 87.682 m past the line and the first AI at 66.080 m, with no
+car-to-car contact. Full lock the other way for 6 s leaves the player short of
+the line and the first AI wins, 38.298 m past it.
