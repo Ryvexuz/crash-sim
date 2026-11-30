@@ -3,6 +3,7 @@ name = "crash-sim"
 version = "0.1.0"
 edition = "2021"
 description = "Starter crash sim: a node-beam cube that falls and bounces, headless, CSV output"
+default-run = "crash-sim"
 
 [dependencies]
 # Rapier (Apache-2.0) is the deformable solver: soft-body edges, plasticity, and

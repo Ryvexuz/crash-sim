@@ -195,3 +195,11 @@ an H.264 MP4. On `scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms wit
 The encode is the slow part. It is FFmpeg starting up for six small frames, so it
 was left as it is. The stage 4 rasterizer is not in this repo; the picture is the
 viewport.
+
+## Derby
+
+`derby` is a second game on the same car solver: four cars in a walled arena, no
+track and no laps. The player follows an input script and three cars use the
+pure-pursuit driver aimed at the nearest other car. A 3 s round reports
+`derby: ok contacts=9006 crumple_max_m=0.1528`. The same round run twice prints
+the same text. `cargo run` still means `crash-sim`.
