@@ -59,6 +59,18 @@ impl ContactSettings {
             max_penetration,
         })
     }
+
+    /// Same skin, restitution and motion bounds, with a different timestep.
+    /// Used when a refused sweep is retried as two half steps.
+    pub fn with_timestep(self, timestep: f64) -> Result<Self, ContactError> {
+        Self::new(
+            self.skin,
+            self.restitution,
+            timestep,
+            self.max_motion,
+            self.max_penetration,
+        )
+    }
 }
 
 /// Slice order defines car, node and beam identities; broken beams keep their
@@ -151,10 +163,14 @@ impl fmt::Display for ContactError {
             Failure::InvalidMass => "mass must be positive with a normal finite reciprocal",
             Failure::NonFinite => "replace non-finite input or refuse the simulation",
             Failure::NumericalRange => "arithmetic is outside the documented representable band",
-            Failure::MotionBound => "reduce timestep: displacement or speed*timestep exceeds motion",
+            Failure::MotionBound => {
+                "reduce timestep: displacement or speed*timestep exceeds motion"
+            }
             Failure::DegenerateBeam => "live beam squared length must be positive and normal",
             Failure::UndefinedNormal => "node lies on a beam axis; no normal can be chosen",
-            Failure::PenetrationBound => "restore the pre-step state and reduce timestep or overlap",
+            Failure::PenetrationBound => {
+                "restore the pre-step state and reduce timestep or overlap"
+            }
             Failure::UnsupportedSweep => "reduce timestep or use continuous contact for this sweep",
             Failure::EnergyIncrease => "trial impulses increased energy; no response was committed",
         };
@@ -393,7 +409,14 @@ fn separated_pieces(
         target.previous_pos[b.b],
     ];
     let new = [source.pos[key.node], target.pos[b.a], target.pos[b.b]];
-    split(&old, &new, (0.0, old, n0), (1.0, new, n1), SWEEP_DEPTH, skin)
+    split(
+        &old,
+        &new,
+        (0.0, old, n0),
+        (1.0, new, n1),
+        SWEEP_DEPTH,
+        skin,
+    )
 }
 
 fn prepare(
@@ -588,6 +611,67 @@ pub fn apply_contacts_moving(
                 }
                 if old_distance >= 0.0 && distance < 0.0 {
                     return Err(error(Some(ci), Feature::Node(i), Failure::PenetrationBound));
+                }
+            }
+        }
+    }
+    for ((car, vel), pos) in cars.iter_mut().zip(staged.velocities).zip(staged.positions) {
+        car.vel.copy_from_slice(&vel);
+        car.pos.copy_from_slice(&pos);
+    }
+    Ok((staged.report, staged.impulse_keys))
+}
+
+/// [`apply_contacts_moving`], except a followed node that would cross a plane
+/// from in front to behind is put back on that plane and its inward speed is
+/// removed. The unchanged function refuses that case so a caller can retry a
+/// smaller step. A node already on the plane still crosses at every step size,
+/// so a retry cannot succeed; the plane constraint is the one `collide::apply`
+/// already enforces for the integrator.
+pub fn apply_contacts_moving_keep_planes(
+    cars: &mut [MovingContactCar<'_>],
+    cfg: ContactSettings,
+    previous_impulses: &BTreeSet<ContactKey>,
+) -> Result<(ContactReport, BTreeSet<ContactKey>), ContactError> {
+    let mut staged = {
+        let views: Vec<_> = cars
+            .iter_mut()
+            .map(|c| ContactCar {
+                previous_pos: c.previous_pos,
+                pos: &*c.pos,
+                vel: &mut *c.vel,
+                mass: c.mass,
+                beams: c.beams,
+                broken: c.broken,
+            })
+            .collect();
+        contact_pass(&views, cfg, true, previous_impulses)?
+    };
+    for (ci, car) in cars.iter().enumerate() {
+        for i in 0..car.pos.len() {
+            let before = car.pos[i];
+            let after = staged.positions[ci][i];
+            if before.x.to_bits() == after.x.to_bits()
+                && before.y.to_bits() == after.y.to_bits()
+                && before.z.to_bits() == after.z.to_bits()
+            {
+                continue;
+            }
+            for plane in car.planes {
+                let old_distance = plane.distance(before);
+                let distance = plane.distance(staged.positions[ci][i]);
+                if !(old_distance.is_finite() && distance.is_finite())
+                    || !plane.normal.dot(plane.normal).is_normal()
+                {
+                    return Err(error(Some(ci), Feature::Node(i), Failure::NumericalRange));
+                }
+                if old_distance >= 0.0 && distance < 0.0 {
+                    staged.positions[ci][i] += plane.normal * (-distance);
+                    let vn = staged.velocities[ci][i].dot(plane.normal);
+                    if vn < 0.0 {
+                        let vel = staged.velocities[ci][i];
+                        staged.velocities[ci][i] = vel - plane.normal * vn;
+                    }
                 }
             }
         }

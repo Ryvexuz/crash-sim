@@ -34,6 +34,8 @@ jobs:
         run: cargo build --locked
       - name: Test
         run: cargo test --locked
+      - name: Derby knockout (release)
+        run: cargo test --release --locked --test derby -- --ignored a_stopped_car_is_out_and_the_round_finishes
       - name: Python validation tests (convert)
         run: python -I -B validation/test_convert.py
       - name: Python validation tests (v6 scatter)

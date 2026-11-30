@@ -2,7 +2,8 @@
 //! per beam, `max_strain_unbroken` then `is_nan() || > limit`), including every NaN path (task
 //! t-20261120-193454-2). The reference below is the rule with no squared-length shortcut: since
 //! task t-20261122-013607 it is the constant-force compressive rule (crushed when
-//! `(len - rest) / rest0 < -(y + YIELD_EPS)`, then `rest' = len + y rest0`); tension is as before
+//! `(len - rest) / rest0 < -(y + YIELD_EPS)`, then `rest' = min(len + y rest0, len / 0.51)` so a
+//! folded member stays at strain 0.49); tension is as before
 //! (`strain > y + YIELD_EPS`, then `rest' = len / (1 + y)`). The tests compare the real methods with it.
 
 use crash_sim::{max_strain_unbroken, Beam, Config, Sim, MAX_STRAIN_LIMIT, YIELD_EPS};
@@ -25,10 +26,15 @@ fn reference_yield(sim: &Sim) -> (Vec<Beam>, usize, Vec<usize>) {
             continue;
         }
         let t = y + YIELD_EPS;
+        let strain_room = 0.49;
+        let crushed = (len - bm.rest) / sim.rest0[i] < -t;
+        let past_room = bm.rest > len && (bm.rest - len) / bm.rest > strain_room;
         let new_rest = if strain > t {
             len / (1.0 + y)
-        } else if (len - bm.rest) / sim.rest0[i] < -t {
-            len + y * sim.rest0[i]
+        } else if crushed || past_room {
+            let plateau = len + y * sim.rest0[i];
+            let held = len / (1.0 - strain_room);
+            plateau.min(held)
         } else {
             continue;
         };
