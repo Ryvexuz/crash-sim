@@ -186,3 +186,11 @@ extrude 0.05 m: the body grows from 48 nodes to 56. Nose node 48 starts at
 2.153000 m, the edited length, and the step takes it to 2.118297 m. The first
 frame is the render of those 56 nodes, and dropping the 8 nose nodes changes the
 picture. The stage 4 rasterizer is not in this repo; the picture is the viewport.
+
+## Derby
+
+`derby` is a second game on the same car solver: four cars in a walled arena, no
+track and no laps. The player follows an input script and three cars use the
+pure-pursuit driver aimed at the nearest other car. A 3 s round reports
+`derby: ok contacts=9006 crumple_max_m=0.1528`. The same round run twice prints
+the same text. `cargo run` still means `crash-sim`.

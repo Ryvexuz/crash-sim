@@ -1,5 +1,6 @@
 *.bsn text eol=lf
 *.input text eol=lf
+*.params text eol=lf
 *.csv text eol=lf
 *.meta text eol=lf
 *.save text eol=lf

@@ -1,0 +1,294 @@
+//! Demolition derby: cars in a walled arena, no track and no laps.
+//!
+//! The player follows an input script. Each AI car uses the pure-pursuit driver aimed at the
+//! nearest other car. Damage is how much the front-to-rear distance shortens.
+
+use crash_sim::ai::{CarState, Driver};
+use crash_sim::ai_params;
+use crash_sim::car_contact::ContactSettings;
+use crash_sim::format::{self, Body};
+use crash_sim::input::Script;
+use crash_sim::multi_car::{CarControls, CarPlacement, MultiSim};
+use crash_sim::vec3::Vec3;
+use crash_sim::{Config, Sim};
+use std::env;
+use std::fs;
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+struct Args {
+    arena: String,
+    body: String,
+    ai: usize,
+    input: String,
+    duration: f64,
+    params: String,
+}
+
+fn run() -> Result<ExitCode, String> {
+    let args = parse_args(env::args().skip(1))?;
+    let arena = load_body(&args.arena)?;
+    let mut car = load_body(&args.body)?;
+    if car.groups.iter().all(|g| g.name != "front") || car.groups.iter().all(|g| g.name != "rear") {
+        return Err("the car needs front and rear groups".into());
+    }
+    car.planes.extend(arena.planes);
+    let script = Script::parse(
+        &fs::read_to_string(&args.input).map_err(|e| format!("{}: {e}", args.input))?,
+    )
+    .map_err(|e| format!("{}: {e}", args.input))?;
+    let params = ai_params::parse(
+        &fs::read_to_string(&args.params).map_err(|e| format!("{}: {e}", args.params))?,
+    )
+    .map_err(|e| format!("{}: {e}", args.params))?;
+
+    let cfg = Config {
+        duration: args.duration,
+        dt: 0.001,
+        substeps: 10,
+        gravity: 9.81,
+        tilt: false,
+        drop_height: 0.0,
+        ..Config::default()
+    };
+    let h = cfg.dt / cfg.substeps as f64;
+    let n = 1 + args.ai;
+    let placements = placements(n);
+    let mut sims = Vec::new();
+    for _ in 0..n {
+        sims.push(Sim::from_car(cfg.clone(), &car).map_err(|e| e.to_string())?);
+    }
+    let settings =
+        ContactSettings::new(0.25, 0.0, h, 0.25 / 8.0, 0.25 / 2.0).map_err(|e| e.to_string())?;
+    let mut world = MultiSim::new(
+        sims,
+        &placements
+            .iter()
+            .map(|offset| CarPlacement { offset: *offset })
+            .collect::<Vec<_>>(),
+        settings,
+        h,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let starts: Vec<f64> = (0..n).map(|i| span(&car, world.sim(i))).collect();
+    let mut drivers: Vec<Driver> = (0..args.ai).map(|_| Driver::new(params.driver)).collect();
+    let mut crumple_max = vec![0.0; n];
+    let mut contacts = 0usize;
+    let steps = (args.duration / cfg.dt).round() as u32;
+    println!("derby cars={n}");
+    for step in 0..steps {
+        let t = step as f64 * cfg.dt;
+        let mut controls = Vec::with_capacity(n);
+        let player = script_at(&script, t);
+        controls.push(CarControls {
+            throttle: player.0,
+            brake: player.1,
+            steer: player.2,
+        });
+        let states: Vec<CarState> = (0..n).map(|i| car_state(&car, world.sim(i))).collect();
+        for i in 1..n {
+            let (ox, oz) = nearest_other(&states, i);
+            let path = [(states[i].x, states[i].z), (ox, oz)];
+            let speed = [8.0, 8.0];
+            let c = drivers[i - 1].update(&states[i], &path, &speed, cfg.dt);
+            controls.push(CarControls {
+                throttle: c.throttle,
+                brake: c.brake,
+                steer: c.steer,
+            });
+        }
+        let report = world.advance(&controls).map_err(|e| {
+            println!("derby: FAIL at t={t:.4} {e}");
+            e.to_string()
+        });
+        let report = match report {
+            Ok(r) => r,
+            Err(_) => return Ok(ExitCode::from(1)),
+        };
+        contacts += report.contacts;
+        for i in 0..n {
+            let now = span(&car, world.sim(i));
+            let crumple = starts[i] - now;
+            if crumple > crumple_max[i] {
+                crumple_max[i] = crumple;
+            }
+        }
+    }
+    let crumple = crumple_max.iter().copied().fold(0.0, f64::max);
+    println!("derby: ok contacts={contacts} crumple_max_m={crumple:.4}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn placements(n: usize) -> Vec<Vec3> {
+    let all = [
+        Vec3::new(-10.0, 0.0, 0.0),
+        Vec3::new(10.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 10.0),
+        Vec3::new(0.0, 0.0, -10.0),
+    ];
+    all.into_iter().take(n).collect()
+}
+
+fn load_body(path: &str) -> Result<Body, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    format::parse(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut arena = None;
+    let mut body = None;
+    let mut ai = None;
+    let mut input = None;
+    let mut duration = None;
+    let mut params = None;
+    let mut args = args;
+    while let Some(flag) = args.next() {
+        let value = args
+            .next()
+            .ok_or_else(|| format!("{flag}: missing value"))?;
+        match flag.as_str() {
+            "--arena" => arena = Some(value),
+            "--body" => body = Some(value),
+            "--ai" => {
+                let n: usize = value
+                    .parse()
+                    .map_err(|_| format!("--ai {value} is not a count"))?;
+                if !(1..=3).contains(&n) {
+                    return Err("--ai must be 1, 2 or 3".into());
+                }
+                ai = Some(n);
+            }
+            "--input" => input = Some(value),
+            "--duration" => {
+                let t: f64 = value
+                    .parse()
+                    .map_err(|_| format!("--duration {value} is not a number"))?;
+                if !(t.is_finite() && t > 0.0) {
+                    return Err("--duration must be a finite number greater than 0".into());
+                }
+                duration = Some(t);
+            }
+            "--ai-params" => params = Some(value),
+            other => return Err(format!("{other}: unknown flag")),
+        }
+    }
+    Ok(Args {
+        arena: arena.ok_or("--arena is required")?,
+        body: body.ok_or("--body is required")?,
+        ai: ai.ok_or("--ai is required")?,
+        input: input.ok_or("--input is required")?,
+        duration: duration.ok_or("--duration is required")?,
+        params: params.ok_or("--ai-params is required")?,
+    })
+}
+
+fn script_at(script: &Script, t: f64) -> (f64, f64, f64) {
+    let mut cur = &script.lines()[0];
+    for line in script.lines() {
+        if line.t <= t {
+            cur = line;
+        } else {
+            break;
+        }
+    }
+    (cur.throttle, cur.brake, cur.steer)
+}
+
+fn indices(body: &Body, name: &str) -> Vec<usize> {
+    body.groups
+        .iter()
+        .find(|g| g.name == name)
+        .map(|g| {
+            g.nodes
+                .iter()
+                .filter_map(|id| body.node_index(*id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn centroid(sim: &Sim, ids: &[usize]) -> Vec3 {
+    let mut s = Vec3::ZERO;
+    for &i in ids {
+        s += sim.pos[i];
+    }
+    s * (1.0 / ids.len() as f64)
+}
+
+fn span(body: &Body, sim: &Sim) -> f64 {
+    let front = centroid(sim, &indices(body, "front"));
+    let rear = centroid(sim, &indices(body, "rear"));
+    (front - rear).length()
+}
+
+fn car_state(body: &Body, sim: &Sim) -> CarState {
+    let front = indices(body, "front");
+    let rear = indices(body, "rear");
+    let d = centroid(sim, &front) - centroid(sim, &rear);
+    let heading = d.z.atan2(d.x);
+    let mut v = Vec3::ZERO;
+    let mut m = 0.0;
+    for (vi, mi) in sim.vel.iter().zip(&sim.mass) {
+        v += *vi * *mi;
+        m += *mi;
+    }
+    let v = v * (1.0 / m);
+    let mut com = Vec3::ZERO;
+    for (p, mi) in sim.pos.iter().zip(&sim.mass) {
+        com += *p * *mi;
+    }
+    let com = com * (1.0 / m);
+    let steered = body
+        .wheels
+        .iter()
+        .find(|w| w.steerable)
+        .and_then(|w| w.mount.first());
+    let unsteered = body
+        .wheels
+        .iter()
+        .find(|w| !w.steerable)
+        .and_then(|w| w.mount.first());
+    let wheelbase = match (steered, unsteered) {
+        (Some(&a), Some(&b)) => {
+            let ia = body.node_index(a).unwrap_or(0);
+            let ib = body.node_index(b).unwrap_or(0);
+            let d = sim.pos[ia] - sim.pos[ib];
+            (d.x * d.x + d.z * d.z).sqrt()
+        }
+        _ => 2.5,
+    };
+    CarState {
+        x: com.x,
+        z: com.z,
+        heading,
+        speed: v.dot(Vec3::new(heading.cos(), 0.0, heading.sin())),
+        wheelbase,
+        max_steer: sim.car.as_ref().map(|c| c.max_steer).unwrap_or(0.5),
+    }
+}
+
+fn nearest_other(states: &[CarState], i: usize) -> (f64, f64) {
+    let mut best = (states[0].x, states[0].z);
+    let mut best_d = f64::INFINITY;
+    for (k, s) in states.iter().enumerate() {
+        if k == i {
+            continue;
+        }
+        let d = (s.x - states[i].x).powi(2) + (s.z - states[i].z).powi(2);
+        if d < best_d {
+            best_d = d;
+            best = (s.x, s.z);
+        }
+    }
+    best
+}
