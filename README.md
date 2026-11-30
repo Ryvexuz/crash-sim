@@ -238,3 +238,12 @@ Full throttle straight into the car ahead does not pass. A small steer from 4 s
 to 6.5 s does: at 10 s you are at 106.523 m and the AI at 105.344 m, both on
 the track, after 54527 contacts. Holding the brake leaves you 28 m short of the
 line and the AI 46 m past it, with no contact.
+
+## Slip
+
+`slip` scores that pass. Lead is metres ahead of the best AI car. Each contact
+report costs 0.0001 m, so 10 000 reports cost one metre. You win only when that
+score is positive and you are still on the track. A short steer at 2 s passes
+alongside: lead 10.277 m, 38 contacts, score 10.273. The rubbing pass from 4 s
+to 6.5 s is physically 1.179 m ahead and records 54527 contacts, so its score
+is -4.274 and the AI keeps the win.
