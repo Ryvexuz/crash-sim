@@ -229,3 +229,12 @@ Driving straight off the oval for 40 s does not count a lap. The AI does, at
 31.403 s, with no contact. Holding the brake for 6 s does not reach the line.
 The AI run into the player: 36400 contacts on Linux and 37281 on Windows,
 and the pole car is still ahead.
+
+## Pass
+
+`pass` starts you behind the AI. You win only by being strictly ahead on the
+centreline and still on the track. An off-track shortcut does not count.
+Full throttle straight into the car ahead does not pass. A small steer from 4 s
+to 6.5 s does: at 10 s you are at 106.523 m and the AI at 105.344 m, both on
+the track, after 54527 contacts. Holding the brake leaves you 28 m short of the
+line and the AI 46 m past it, with no contact.
