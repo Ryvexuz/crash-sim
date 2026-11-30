@@ -218,3 +218,13 @@ winner is the car furthest past the start line. On the oval, full throttle for
 8 s puts the player 87.682 m past the line and the first AI at 66.080 m, with no
 car-to-car contact. Full lock the other way for 6 s leaves the player short of
 the line and the first AI wins, 38.298 m past it.
+
+## Heat
+
+`heat` is that race run to a finish line. A lap counts when the car crosses the
+start line forward after every checkpoint and stayed on the track. The first car
+to complete the laps wins at that crossing. If the time limit arrives first, the
+car furthest past the line wins, and the contact count is part of the result.
+Driving straight off the oval for 40 s does not count a lap. The AI does, at
+31.403 s, with no contact. Holding the brake for 6 s does not reach the line.
+The AI run into the player: 36400 contacts, and the pole car is still ahead.
