@@ -199,8 +199,11 @@ cars are still in contact is a sweep the contact solver refuses). The winner is
 the lowest score among the cars still in. A 3 s scripted round does not reach
 either knockout, so nobody is out, and car 3 wins with score 0.009779, 9006
 contacts and 11180.144 kg m/s of normal impulse. The same script to 15 s brakes
-the player from 8 s; the player stays under 0.5 m/s for 5 s and is out, and car
-3 still wins, with score 0.078992. `--live`
+the player from 8 s. The player is out by the stop rule, crush stays near 0.20 m,
+and car 3 still wins, with score 0.078992. That car's line records the time and
+`rule=stop`. Windows and Linux disagree by one yielded beam and a few hundred
+contacts after the first retried substep; the 15 s check is that outcome, not
+one platform's text. `--live`
 prints an `obs` line each step and reads `throttle brake steer`. Holding the
 brake on that stream for the same 3 s makes car 0 the winner, with 0 contacts
 and the player still at x = -10 m. `cargo run` still means `crash-sim`.

@@ -110,6 +110,7 @@ fn run() -> Result<ExitCode, String> {
     const OUT_SPEED: f64 = 0.5;
     const OUT_STOP_S: f64 = 5.0;
     let mut out = vec![false; n];
+    let mut out_at: Vec<Option<(f64, &'static str)>> = vec![None; n];
     let mut touched = vec![false; n];
     let mut slow_s = vec![0.0; n];
     let steps = (args.duration / cfg.dt).round() as u32;
@@ -193,7 +194,13 @@ fn run() -> Result<ExitCode, String> {
             } else {
                 slow_s[i] = 0.0;
             }
-            if crumple_max[i] >= OUT_CRUMPLE || slow_s[i] >= OUT_STOP_S {
+            if !out[i] && (crumple_max[i] >= OUT_CRUMPLE || slow_s[i] >= OUT_STOP_S) {
+                let rule = if crumple_max[i] >= OUT_CRUMPLE {
+                    "crush"
+                } else {
+                    "stop"
+                };
+                out_at[i] = Some((t + cfg.dt, rule));
                 out[i] = true;
             }
         }
@@ -210,12 +217,17 @@ fn run() -> Result<ExitCode, String> {
             .count();
         let broken = sim.broken.iter().filter(|b| **b).count();
         let score = crumple_max[i] + yielded as f64 * 1.0e-4 + broken as f64 * 0.01;
-        let eliminated = out[i];
-        println!(
-            "car {i} crumple_m={:.6} yielded={yielded} broken={broken} score={score:.6} out={}",
-            crumple_max[i],
-            if eliminated { "yes" } else { "no" }
-        );
+        if let Some((when, rule)) = out_at[i] {
+            println!(
+                "car {i} crumple_m={:.6} yielded={yielded} broken={broken} score={score:.6} out=yes out_t={when:.4} rule={rule}",
+                crumple_max[i]
+            );
+        } else {
+            println!(
+                "car {i} crumple_m={:.6} yielded={yielded} broken={broken} score={score:.6} out=no",
+                crumple_max[i]
+            );
+        }
         scores.push(score);
     }
     let mut pool: Vec<usize> = (0..n).filter(|&i| !out[i]).collect();
