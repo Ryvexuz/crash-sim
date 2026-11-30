@@ -15,6 +15,9 @@ truck-meshalgo = { version = "0.4.0", default-features = false, features = ["ana
 truck-modeling = "0.6.0"
 truck-polymesh = "0.6.0"
 truck-stepio = "0.3.0"
+# ezpz (MIT) is the 2D sketch solver used by Zoo Design Studio. SolveSpace is GPL and
+# OpenCascade is LGPL, so neither is linked. The crate is edition 2024 (Rust 1.85+).
+ezpz = "0.2.29"
 
 [dev-dependencies]
 ruststep = "0.4.0"
