@@ -71,17 +71,26 @@ impl Plane {
     }
 }
 
-/// Today's ground contact rule, for every node and every plane, in plane order.
+/// Contact for every node and every plane, in plane order.
 ///
-/// After a substep's position update, a node with signed distance d < 0 from a plane:
-/// 1. is moved back onto the plane along the normal (pos += n * (-d));
-/// 2. has its normal velocity vn = v . n reversed and scaled by `RESTITUTION` when it moves
-///    in (vn < 0) faster than `REST_SPEED` (-vn > REST_SPEED), or set to 0 when it moves in
-///    slower; a node moving out keeps its normal velocity;
-/// 3. has its velocity along the plane multiplied by max(0, 1 - FRICTION_RATE * h).
+/// After a substep's position update, a node with signed distance d < 0 from a plane is
+/// moved back onto the plane along the normal (`pos += n * (-d)`).
 ///
-/// For the ground this is the old rule operation for operation; `tests/box_wall.rs` compares
-/// it bit for bit with a copy of the old in-solver code.
+/// The ground (normal exactly +y) keeps the starter rule, operation for operation, so the
+/// cube CSV stays byte-identical (`tests/box_wall.rs`):
+/// 1. normal velocity `vn = v . n` is reversed and scaled by `RESTITUTION` when the node
+///    moves in faster than `REST_SPEED`, or set to 0 when it moves in slower; a node
+///    moving out keeps its normal velocity;
+/// 2. velocity along the plane is multiplied by `max(0, 1 - FRICTION_RATE * h)`.
+///
+/// A barrier treats a slow approach as resting contact. The beams press a node that is
+/// already against the wall by about `a h` each substep. At the Accent front yield force
+/// and h = 0.1 ms that is about 0.23 m/s, just above `REST_SPEED` (0.2), so the ground's
+/// threshold kicked the node back at half speed every substep. `BARRIER_REST_SPEED` is
+/// above that push and far below the 15 m/s impact, so a real hit still uses
+/// `RESTITUTION` and a node held on the wall stops. Velocity along the barrier still
+/// takes the ground's linear drag. Coulomb friction at 0.5 in its place raised test A's
+/// delta-v past the frozen 6% margin at every damping ratio from 0.015 to 0.039.
 pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
     let keep = (1.0 - FRICTION_RATE * h).max(0.0);
     for i in 0..pos.len() {
@@ -91,8 +100,13 @@ pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
                 pos[i] += pl.normal * (-d);
                 let vn = vel[i].dot(pl.normal);
                 let tangent = vel[i] - pl.normal * vn;
+                let rest_speed = if is_ground(pl) {
+                    REST_SPEED
+                } else {
+                    BARRIER_REST_SPEED
+                };
                 let new_vn = if vn < 0.0 {
-                    if -vn > REST_SPEED {
+                    if -vn > rest_speed {
                         -vn * RESTITUTION
                     } else {
                         0.0
@@ -104,6 +118,16 @@ pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
             }
         }
     }
+}
+
+/// Inward speed (m/s) below which a barrier contact is resting, not an impact.
+/// See `apply`.
+const BARRIER_REST_SPEED: f64 = 1.0;
+
+/// The starter ground: normal exactly +y. `Plane::new` normalises, so a file plane
+/// `(0, positive, 0)` is this too.
+fn is_ground(pl: &Plane) -> bool {
+    pl.normal.x == 0.0 && pl.normal.y == 1.0 && pl.normal.z == 0.0
 }
 
 /// True if any node is on or behind any plane (signed distance <= 0). For the ground only

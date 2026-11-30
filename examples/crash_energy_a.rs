@@ -164,9 +164,9 @@ pub fn validate_body(body: &Body) -> Result<()> {
     // The scenario is authoritative; these are main's required material invariants.
     for (name, k, c, y) in [
         ("chassis", 300000.0, 200.0, 0.02),
-        ("cabin", 1000000.0, 6666.67, 0.02),
-        ("crush_front", 35897435.898, 724.569, 0.0024),
-        ("crush_rear", 143589743.59, 1982.618, 0.0024),
+        ("cabin", 1000000.0, 8030.0, 0.02),
+        ("crush_front", 35897435.898, 869.4828, 0.0024),
+        ("crush_rear", 143589743.59, 2379.1416, 0.0024),
     ] {
         let m = body
             .materials

@@ -40,3 +40,21 @@ jobs:
         run: python -I -B validation/test_convert.py
       - name: Python validation tests (v6 scatter)
         run: python -I -B validation/test_v6_scatter.py
+
+  # The 15 s knockout is the step that diverges after the contact solver splits
+  # a substep. Windows runs it inside build-test. This is the same command.
+  derby-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Derby knockout (release)
+        run: cargo test --release --locked --test derby -- --ignored a_stopped_car_is_out_and_the_round_finishes
