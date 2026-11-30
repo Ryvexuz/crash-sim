@@ -30,6 +30,7 @@ pub mod settings;
 pub mod settle;
 pub mod shell;
 mod sim;
+pub mod skin;
 pub mod solver;
 pub mod solver_implicit;
 pub mod solver_m5;

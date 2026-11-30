@@ -36,6 +36,7 @@ cargo test --offline
 - [docs/PERF_HOTSPOTS.md](docs/PERF_HOTSPOTS.md): Performance hot spots: the 3.6 run.
 - [docs/PHYSICS.md](docs/PHYSICS.md): Crash sim physics.
 - [docs/SHELL.md](docs/SHELL.md): The shell protocol (n20-26a).
+- [docs/STAGE5.md](docs/STAGE5.md): Stage 5 mesh: skin coupling, face paint, and the track and sculpt follow-ups.
 - [docs/STAGE6-M4-M5.md](docs/STAGE6-M4-M5.md): Stage 6 done checks: milestones 4 and 5.
 - [docs/STAGE6.md](docs/STAGE6.md): Stage 6 done checks: milestones 1 to 3.
 - [docs/STAGE7.md](docs/STAGE7.md): Stage 7 done checks: milestones 1 to 3; milestones 4 and 5 point to their own tasks.
@@ -121,14 +122,23 @@ A and B at the 0.1 ms step and checks the compressive force on a single beam.
 ## Mesh editing
 
 A car file's nodes are a rectangular lattice. `mesh::car_body` builds the outer skin of
-that lattice as a closed quad mesh. `mesh::Editor` selects faces, moves them and extrudes
-them along their outward normals. Each edit undoes and redoes, and `write_mesh` saves the
-result as `bsm 1` text that parses back to the same mesh. `tests/mesh.rs` extrudes the nose
+that lattice as a closed quad mesh. `mesh::Editor` selects faces, moves them, extrudes
+them along their outward normals and paints them. Each edit undoes and redoes.
+`write_mesh` saves a plain skin as `bsm 1`. A painted face is `bsm 2` (`material` name
+and RGB, then the material name on each `face` line). A `bsm 1` file still loads, and
+every face becomes the plain grey `default` material. `tests/mesh.rs` extrudes the nose
 of `car_basic.bsn` and of both NHTSA cars by 0.25 m, checks the skin stays closed, saves
-it, and undoes back to the original bytes. Each vertex follows a chassis node. After the
-Accent model has run into its wall, an extruded nose vertex has moved by the same amount
-as the node it was pulled from. The skin does not feed forces back into the solver. Paint,
-a procedural track and sculpting are not in this change.
+it, and undoes back to the original bytes.
+
+`skin::compile` is the other direction. Mesh edges become beams the body does not already
+have, an edited vertex moves the chassis node it is, and a vertex the edit added is a new
+node. Mass is either copied from that chassis node or lumped from face area times thickness
+times density. The solver steps that body, so its plane contact acts on the skin's nodes.
+`Coupled::pose` copies the solved positions back onto the skin. That is not the editor's
+follow pose: an extruded nose is its own node, and the wall and the beam move it by a
+different amount than the chassis node it was pulled from. Repainting a face does not
+change the mass or the beams. A procedural track and sculpting are outlined in
+[docs/STAGE5.md](docs/STAGE5.md) and are not in this change.
 
 ## CAD parts
 
@@ -179,11 +189,11 @@ Agent status, a mesh panel and a phone view are not in this change.
 
 ## Full pipeline
 
-`pipeline::run` extrudes the nose, adds those vertices as nodes and their new edges
-as beams, then steps that body and films those nodes. On
+`pipeline::run` extrudes the nose and compiles that skin with `skin::compile`, then
+steps that body and films those nodes. On
 `scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms with 10 substeps,
 extrude 0.05 m: the body grows from 48 nodes to 56. Nose node 48 starts at
-2.153000 m, the edited length, and the step takes it to 2.118297 m. The first
+2.153000 m, the edited length, and the step takes it to 2.118293 m. The first
 frame is the render of those 56 nodes, and dropping the 8 nose nodes changes the
 picture. The stage 4 rasterizer is not in this repo; the picture is the viewport.
 

@@ -3,15 +3,16 @@
 //! Model the nose (Stage 5), run that edited body in a studio session (Stages 6 and 11),
 //! render each step with a camera (Stage 9), and encode the frames with FFmpeg. The extruded
 //! vertices are nodes of the body that is stepped, and those nodes are what the camera films.
+//! Those nodes and beams come from `skin::compile`, the same coupling a free mesh uses.
 //! The stage 4 rasterizer is not in this repo, so the picture is the viewport.
 
-use crate::format::{self, Body, BodyBeam, Node};
+use crate::format::{self, Body};
 use crate::mesh::{self, Editor};
 use crate::replay::{self, Camera};
+use crate::skin::{self, MassFrom, Spec};
 use crate::studio::Studio;
 use crate::vec3::Vec3;
 use crate::Config;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -91,9 +92,9 @@ pub fn run(
     })
 }
 
-/// The car, plus one node per vertex the extrude added. New nodes take the mass and the
-/// group membership of the vertex they were pulled from, and each new edge is a beam of the
-/// chassis material (or the body's first material).
+/// The car, plus one node per vertex the extrude added. `skin::compile` gives the new
+/// nodes the mass and the group membership of the vertex they were pulled from, and each
+/// new edge is a beam of the chassis material (or the body's first material).
 fn body_with_extruded_nose(
     body: &Body,
     distance: f64,
@@ -138,68 +139,22 @@ fn body_with_extruded_nose(
         .ok_or("the body has no material")?
         .name
         .clone();
-    let mut edited = body.clone();
-    let first_id = body.nodes.iter().map(|node| node.id).max().unwrap_or(0) + 1;
-    let mut new_ids = Vec::new();
-    let mut nose_nodes = Vec::new();
-    for (k, i) in (n..editor.mesh().pos.len()).enumerate() {
-        let id = first_id + k as u32;
-        let (src, _) = editor
-            .follow(i)
-            .ok_or_else(|| format!("vertex {i} has no source node"))?;
-        let src = src as usize;
-        if src >= n {
-            return Err(format!(
-                "vertex {i} follows {src}, which is not a chassis node"
-            ));
-        }
-        let src_id = body.nodes[src].id;
-        edited.nodes.push(Node {
-            id,
-            pos: editor.mesh().pos[i],
-            mass: body.nodes[src].mass,
-        });
-        for group in &mut edited.groups {
-            if group.nodes.contains(&src_id) {
-                group.nodes.push(id);
-            }
-        }
-        new_ids.push(id);
-        nose_nodes.push(edited.nodes.len() - 1);
-    }
-    let id_of = |v: usize| -> u32 {
-        if v < n {
-            body.nodes[v].id
-        } else {
-            new_ids[v - n]
-        }
-    };
-    let mut seen = BTreeSet::new();
-    for face in &editor.mesh().faces {
-        for e in 0..face.len() {
-            let ia = face[e] as usize;
-            let ib = face[(e + 1) % face.len()] as usize;
-            if ia < n && ib < n {
-                continue;
-            }
-            let (a, b) = (id_of(ia), id_of(ib));
-            let key = if a < b { (a, b) } else { (b, a) };
-            if a == b || !seen.insert(key) {
-                continue;
-            }
-            let rest = (editor.mesh().pos[ia] - editor.mesh().pos[ib]).length();
-            edited.beams.push(BodyBeam {
-                a,
-                b,
-                material: material.clone(),
-                rest,
-            });
-        }
-    }
+    let coupled = skin::compile(
+        &editor,
+        &Spec {
+            chassis: Some(body),
+            mass: MassFrom::Inherit,
+            beam_material: &material,
+            materials: &[],
+        },
+    )?;
+    let nose_nodes: Vec<usize> = (n..editor.mesh().pos.len())
+        .map(|i| coupled.vertex_node[i])
+        .collect();
     if nose_nodes.is_empty() {
         return Err("the extrude added no vertices".into());
     }
-    Ok((edited, mesh::write_mesh(editor.mesh()), nose_nodes))
+    Ok((coupled.body, mesh::write_mesh(editor.mesh()), nose_nodes))
 }
 
 fn nose_of(mesh: &mesh::Mesh) -> f64 {
