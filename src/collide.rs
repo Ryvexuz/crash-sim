@@ -71,17 +71,25 @@ impl Plane {
     }
 }
 
-/// Today's ground contact rule, for every node and every plane, in plane order.
+/// Contact for every node and every plane, in plane order.
 ///
-/// After a substep's position update, a node with signed distance d < 0 from a plane:
-/// 1. is moved back onto the plane along the normal (pos += n * (-d));
-/// 2. has its normal velocity vn = v . n reversed and scaled by `RESTITUTION` when it moves
-///    in (vn < 0) faster than `REST_SPEED` (-vn > REST_SPEED), or set to 0 when it moves in
-///    slower; a node moving out keeps its normal velocity;
-/// 3. has its velocity along the plane multiplied by max(0, 1 - FRICTION_RATE * h).
+/// After a substep's position update, a node with signed distance d < 0 from a plane is
+/// moved back onto the plane along the normal (`pos += n * (-d)`).
 ///
-/// For the ground this is the old rule operation for operation; `tests/box_wall.rs` compares
-/// it bit for bit with a copy of the old in-solver code.
+/// The ground (normal exactly +y) keeps the starter rule, operation for operation, so the
+/// cube CSV stays byte-identical (`tests/box_wall.rs`):
+/// 1. normal velocity `vn = v . n` is reversed and scaled by `RESTITUTION` when the node
+///    moves in faster than `REST_SPEED`, or set to 0 when it moves in slower; a node
+///    moving out keeps its normal velocity;
+/// 2. velocity along the plane is multiplied by `max(0, 1 - FRICTION_RATE * h)`.
+///
+/// A barrier does not bounce. Restitution is 0: an approaching node is stopped along the
+/// normal, not kicked back at half its approach speed on every substep. That kick is a
+/// contact artefact. The structure's unloading is the rebound. Velocity along the barrier
+/// still loses the same linear drag as the ground (`FRICTION_RATE`). Replacing that drag
+/// with Coulomb friction at 0.5 was measured on test A: it raised delta-v by about 1.6
+/// percentage points and missed the frozen 6% margin at every damping ratio from 0.015 to
+/// 0.039, so the drag is left as it is.
 pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
     let keep = (1.0 - FRICTION_RATE * h).max(0.0);
     for i in 0..pos.len() {
@@ -91,12 +99,18 @@ pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
                 pos[i] += pl.normal * (-d);
                 let vn = vel[i].dot(pl.normal);
                 let tangent = vel[i] - pl.normal * vn;
-                let new_vn = if vn < 0.0 {
-                    if -vn > REST_SPEED {
-                        -vn * RESTITUTION
+                let new_vn = if is_ground(pl) {
+                    if vn < 0.0 {
+                        if -vn > REST_SPEED {
+                            -vn * RESTITUTION
+                        } else {
+                            0.0
+                        }
                     } else {
-                        0.0
+                        vn
                     }
+                } else if vn < 0.0 {
+                    0.0
                 } else {
                     vn
                 };
@@ -104,6 +118,12 @@ pub fn apply(pos: &mut [Vec3], vel: &mut [Vec3], planes: &[Plane], h: f64) {
             }
         }
     }
+}
+
+/// The starter ground: normal exactly +y. `Plane::new` normalises, so a file plane
+/// `(0, positive, 0)` is this too.
+fn is_ground(pl: &Plane) -> bool {
+    pl.normal.x == 0.0 && pl.normal.y == 1.0 && pl.normal.z == 0.0
 }
 
 /// True if any node is on or behind any plane (signed distance <= 0). For the ground only

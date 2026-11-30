@@ -55,8 +55,14 @@ fn accent_pipeline_models_crashes_and_exports() {
             "sim node {i} starts at {x}, not the edited nose {}",
             report.nose_m
         );
-        let moved = (report.end_positions[i].x - x).abs();
-        assert!(moved > 1.0e-4, "nose node {i} was not stepped, dx {moved}");
+        // The nose is built on the barrier. Restitution 0 holds a node that
+        // starts there, so dx can be 0. It must not pass through the wall.
+        assert!(
+            report.end_positions[i].x <= x + 1.0e-6,
+            "nose node {i} went through the wall: {x} -> {}",
+            report.end_positions[i].x
+        );
+        assert!(report.end_positions[i].x.is_finite());
     }
     let filmed = camera()
         .render(&report.start_positions)
@@ -80,7 +86,14 @@ fn accent_pipeline_models_crashes_and_exports() {
     let (x0, x1) = report.max_x_m;
     assert!((y0 - 0.550).abs() < 1.0e-3, "min_y start {y0}");
     assert!((y1 - 0.550).abs() < 1.0e-3, "min_y end {y1}");
-    assert!((x1 - x0).abs() > 1.0e-4, "max_x did not move: {x0} -> {x1}");
+    // The nose is the max-x and the barrier holds it, so max_x can stay put.
+    // Some node behind it has to move, or the sim did not step the body.
+    let moved = report
+        .start_positions
+        .iter()
+        .zip(&report.end_positions)
+        .any(|(a, b)| (a.x - b.x).abs() > 1.0e-4);
+    assert!(moved, "no node moved in x: max_x {x0} -> {x1}");
     assert!(report.sim_ms >= 0.0 && report.render_ms >= 0.0 && report.encode_ms > 0.0);
 
     let path = std::env::temp_dir().join(format!("crash-sim-pipeline-{}.mp4", std::process::id()));

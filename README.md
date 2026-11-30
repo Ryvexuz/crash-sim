@@ -84,7 +84,8 @@ The physics constants (stiffness, damping, restitution, friction) are public ite
 - The step count is `round(duration / dt)`, so with a `--dt` that does not divide
   the duration the last row can end up to dt/2 away from it (`--dt 0.006` ends at 4.998).
 - Ground friction on the default solver is a linear drag on horizontal speed (starter
-  simplification, not Coulomb friction).
+  simplification, not Coulomb friction). A barrier stops an approaching node instead of
+  bouncing it; the drag along the barrier is the same linear drag.
 
 ## Rapier soft-body solver
 

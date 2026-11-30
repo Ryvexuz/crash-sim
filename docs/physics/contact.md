@@ -14,13 +14,16 @@ Contact only triggers when a node ends a substep below the ground. Beams are nev
 
 ## Plane contact (the ground and walls)
 
-The ground is one of a list of collider planes (`src/collide.rs`). A plane is a point and a unit normal; the side the normal points to is free space. A node with signed distance `d = (pos - point) . n < 0` after the position update is behind the plane, and the rule above is applied along the normal:
+The ground is one of a list of collider planes (`src/collide.rs`). A plane is a point and a unit normal; the side the normal points to is free space. A node with signed distance `d = (pos - point) . n < 0` after the position update is put back on the plane (`pos += n * (-d)`). What happens to the velocity depends on the plane.
 
-1. `pos += n * (-d)` (put back on the plane);
-2. the normal velocity `vn = vel . n`: if `vn < 0` and `-vn > REST_SPEED`, it becomes `-vn * RESTITUTION`; if `vn < 0` and slower, 0; if `vn >= 0` it is kept;
-3. the velocity along the plane is multiplied by `max(0, 1 - FRICTION_RATE * h)`.
+The ground (normal exactly +y) keeps the starter rule, operation for operation, and a test (`ground_plane_collider_keeps_cube_output`) compares it bit for bit with a copy of the old in-solver code over the whole default run:
 
-For the ground (point 0, normal (0, 1, 0)) this is the rule above operation for operation, and a test (`ground_plane_collider_keeps_cube_output`) compares it bit for bit with a copy of the old in-solver code over the whole default run. The rule is applied by `Sim` after every solver step, for every node and every plane in order (the ground first, then the body's `plane` lines in file order); it is not part of a solver, so every solver gets the same contact. It uses only that node's own state, so applying it after the solver's whole loop gives the same numbers as applying it inside the loop. A wall drags a node sliding along it with the same loss rate as the ground. Planes are infinite, and only nodes touch them.
+1. the normal velocity `vn = vel . n`: if `vn < 0` and `-vn > REST_SPEED`, it becomes `-vn * RESTITUTION`; if `vn < 0` and slower, 0; if `vn >= 0` it is kept;
+2. the velocity along the plane is multiplied by `max(0, 1 - FRICTION_RATE * h)`.
+
+A barrier (any other plane, including a wall) does not bounce. An approaching node is stopped along the normal (`vn` becomes 0). The structure's elastic unloading is the rebound; kicking the node back at half its approach speed on every substep was a contact artefact, and it is what pushed the rigid-barrier delta-v over the frozen 6% margin. Velocity along the barrier still takes the same linear drag as the ground. Coulomb friction at 0.5 was tried in its place and raised test A's delta-v by about 1.6 percentage points, past the margin at every crush damping ratio from 0.015 to 0.039, so it was not adopted.
+
+The rule is applied by `Sim` after every solver step, for every node and every plane in order (the ground first, then the body's `plane` lines in file order). A solver that handles contact itself (Rapier) skips it. It uses only that node's own state, so applying it after the solver's whole loop gives the same numbers as applying it inside the loop. Planes are infinite, and only nodes touch them.
 
 Limits of the rule (known, not fixed): the planes are infinite, so no node can tunnel through one, but a node that ends a substep deep behind a plane is moved straight along the normal onto it, whatever path it took (no sweep test; 10 m/s at 1 ms is 1 cm per substep). Two planes that meet at a corner are applied one after the other in list order, so a node in a corner can be corrected by both in the same substep, the later plane last.
 

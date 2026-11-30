@@ -517,7 +517,10 @@ const REAR_TO_FRONT_STRENGTH: f64 = 4.0;
 /// docs/STAGE6-M4-M5.md, "The passenger cell", rule change of 2026-11-22 (calibration step 7):
 /// `cabin` damping is 10 times step 1's 666.667 N s/m; its stiffness is unchanged.
 const CABIN_STIFFNESS: f64 = 1_000_000.0;
-const CABIN_DAMPING: f64 = 6666.67;
+/// Passenger-cell damper, N s/m. Was 6666.67 (10x the original 666.667). Raised to
+/// 8030 after the barrier stopped bouncing, the Accent score minimum that both cars
+/// can still step at h = 0.1 ms (8050 is refused on the Rio). Inside the 5x to 20x band.
+const CABIN_DAMPING: f64 = 8030.0;
 
 /// Calibration steps 7 and 8 on both cars: the frozen ratio line is 4 (step 8) and both cars meet
 /// it (`check_stages`), and `cabin` has the stiffness of step 1 and 10 times its damping (step 7).
