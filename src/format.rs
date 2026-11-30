@@ -1,6 +1,7 @@
-//! The `.bsn` text format (versions 1, 2 and 3): a node-beam body, from version 2 a car on
-//! it (wheels, suspension, tyres, controls), and from version 3 solids and the tetrahedra made
-//! of them (docs/M5-SOLVER.md section 9), as data. The grammar is in docs/FORMAT.md. The
+//! The `.bsn` text format (versions 1, 2, 3 and 4): a node-beam body, from version 2 a car on
+//! it (wheels, suspension, tyres, controls), from version 3 solids and the tetrahedra made
+//! of them (docs/M5-SOLVER.md section 9), and from version 4 spot welds and cutting blades
+//! (docs/physics/fracture.md), as data. The grammar is in docs/FORMAT.md. The
 //! parser is strict: every malformed input is a `ParseError` naming the line (and the column
 //! when a token is at fault), never a silent default.
 //!
@@ -13,9 +14,18 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// The newest version this parser reads. Every older version still loads: version 2 only adds
-/// the car sections and version 3 only the `solid` and `tet` lines, so one parser reads all
-/// three, and a file may not use a line newer than its version (docs/FORMAT.md, "Versions").
-pub const VERSION: u32 = 3;
+/// the car sections, version 3 only the `solid` and `tet` lines, and version 4 only the `weld`
+/// and `cut` lines, so one parser reads all four, and a file may not use a line newer than its
+/// version (docs/FORMAT.md, "Versions").
+pub const VERSION: u32 = 4;
+
+/// The most `weld` lines a body may have. A car's spot welds are numbered in the thousands;
+/// 100 000 leaves room for a full body and bounds a hostile file. The next line is refused.
+pub const MAX_WELDS: usize = 100_000;
+
+/// The most `cut` lines a body may have. A blade is a scene tool, not a mesh element.
+/// The next line past this is refused.
+pub const MAX_CUTS: usize = 10_000;
 
 /// The smallest rest volume (m^3) a `tet` may have: 1 mm^3 (inclusive). A tet below it is
 /// refused by name, which also refuses four coplanar or collinear nodes (volume 0).
@@ -74,6 +84,9 @@ pub struct Material {
     pub break_strain: Option<f64>,
     /// Fraction of stored elastic energy returned on unloading, finite and in (0, 1].
     pub unload_return: Option<f64>,
+    /// Elastic axial force (N) past which a beam of this material fractures. None
+    /// leaves the beam unbreakable by force. Must be > 0 when set.
+    pub fail_force: Option<f64>,
 }
 
 /// A solid (version 3): the material of a set of tets. Units in docs/FORMAT.md; the law that
@@ -117,6 +130,33 @@ pub struct BodyBeam {
     pub material: String,
     /// Rest length (m), > 0. The distance between the two nodes unless the file gave it.
     pub rest: f64,
+}
+
+/// A spot weld (version 4): an axial joint between two nodes. The rest length is the
+/// distance between those nodes. It tears in tension at `strength` (N).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpotWeld {
+    /// Node ids.
+    pub a: u32,
+    pub b: u32,
+    /// Tensile force (N) that tears the weld. > 0.
+    pub strength: f64,
+    /// Spring stiffness (N/m), > 0.
+    pub stiffness: f64,
+    /// Axial damping (N s/m), >= 0. Zero is omitted by `write`.
+    pub damping: f64,
+}
+
+/// A cutting blade (version 4): the capsule of radius `radius` (m) around the segment
+/// from `p0` to `p1`. `energy` is the fracture energy (J) a beam must pay to be severed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blade {
+    pub p0: Vec3,
+    pub p1: Vec3,
+    /// Metres, > 0.
+    pub radius: f64,
+    /// Joules, > 0.
+    pub energy: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -222,6 +262,10 @@ pub struct Body {
     pub beams: Vec<BodyBeam>,
     /// Version 3: in file order, no two on the same set of nodes.
     pub tets: Vec<Tet>,
+    /// Version 4: spot welds, in file order.
+    pub welds: Vec<SpotWeld>,
+    /// Version 4: cutting blades, in file order.
+    pub cuts: Vec<Blade>,
     pub groups: Vec<Group>,
     pub velocities: Vec<Velocity>,
     /// Version 2: in file order. Every wheel has exactly one suspension and one tyre, and a
@@ -276,10 +320,19 @@ impl Body {
     /// masses, node indices in file order. The chassis only: wheels are built by the vehicle
     /// code (nb-39). Solids and tets are not built (they add no mass and no beam).
     pub fn build(&self) -> Built {
-        let idx: HashMap<u32, usize> = self.nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+        let idx: HashMap<u32, usize> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id, i))
+            .collect();
         let mut vel = vec![Vec3::ZERO; self.nodes.len()];
         for v in &self.velocities {
-            let g = self.groups.iter().find(|g| g.name == v.group).expect("velocity names an existing group");
+            let g = self
+                .groups
+                .iter()
+                .find(|g| g.name == v.group)
+                .expect("velocity names an existing group");
             for id in &g.nodes {
                 vel[idx[id]] = v.velocity;
             }
@@ -288,8 +341,18 @@ impl Body {
             .beams
             .iter()
             .map(|b| {
-                let m = self.materials.iter().find(|m| m.name == b.material).expect("beam names an existing material");
-                Beam { a: idx[&b.a], b: idx[&b.b], rest: b.rest, stiffness: m.stiffness, damping: m.damping }
+                let m = self
+                    .materials
+                    .iter()
+                    .find(|m| m.name == b.material)
+                    .expect("beam names an existing material");
+                Beam {
+                    a: idx[&b.a],
+                    b: idx[&b.b],
+                    rest: b.rest,
+                    stiffness: m.stiffness,
+                    damping: m.damping,
+                }
             })
             .collect();
         Built {
@@ -314,7 +377,11 @@ struct Toks<'a> {
 
 impl<'a> Toks<'a> {
     fn err(&self, col: Option<usize>, message: String) -> ParseError {
-        ParseError { line: self.line, column: col, message }
+        ParseError {
+            line: self.line,
+            column: col,
+            message,
+        }
     }
 
     fn next(&mut self, what: &str) -> Result<(usize, &'a str), ParseError> {
@@ -341,7 +408,9 @@ impl<'a> Toks<'a> {
 
     fn number(&mut self, what: &str) -> Result<(usize, f64), ParseError> {
         let (c, t) = self.next(what)?;
-        let v: f64 = t.parse().map_err(|_| self.err(Some(c), format!("{what} `{t}` is not a number")))?;
+        let v: f64 = t
+            .parse()
+            .map_err(|_| self.err(Some(c), format!("{what} `{t}` is not a number")))?;
         if !v.is_finite() {
             return Err(self.err(Some(c), format!("{what} `{t}` is not finite")));
         }
@@ -402,7 +471,9 @@ impl<'a> Toks<'a> {
     fn done(&self) -> Result<(), ParseError> {
         match self.peek() {
             None => Ok(()),
-            Some((c, t)) => Err(self.err(Some(c), format!("unexpected `{t}` at the end of the line"))),
+            Some((c, t)) => {
+                Err(self.err(Some(c), format!("unexpected `{t}` at the end of the line")))
+            }
         }
     }
 }
@@ -433,12 +504,14 @@ fn positive(t: &Toks, col: usize, what: &str, v: f64) -> Result<(), ParseError> 
 }
 
 /// The line keywords in the order they must come.
-const SECTIONS: [&str; 12] = [
+const SECTIONS: [&str; 14] = [
     "material",
     "solid",
     "node",
     "beam",
     "tet",
+    "weld",
+    "cut",
     "group",
     "velocity",
     "wheel",
@@ -454,13 +527,18 @@ const CAR_SECTIONS: [&str; 4] = ["wheel", "suspension", "tyre", "controls"];
 /// Keywords a version 1 or 2 file may not use.
 const SOLID_SECTIONS: [&str; 2] = ["solid", "tet"];
 
+/// Keywords a version 1, 2 or 3 file may not use.
+const FAILURE_SECTIONS: [&str; 2] = ["weld", "cut"];
+
 fn section_rank(keyword: &str) -> Option<usize> {
     SECTIONS.iter().position(|k| *k == keyword)
 }
 
 /// The lowest version whose files may use this keyword.
 fn needs_version(keyword: &str) -> u32 {
-    if SOLID_SECTIONS.contains(&keyword) {
+    if FAILURE_SECTIONS.contains(&keyword) {
+        4
+    } else if SOLID_SECTIONS.contains(&keyword) {
         3
     } else if CAR_SECTIONS.contains(&keyword) {
         2
@@ -495,7 +573,11 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
     }
     if !text.ends_with('\n') {
         let last = text.split('\n').count();
-        return Err(err(last, None, "the file does not end with a newline".into()));
+        return Err(err(
+            last,
+            None,
+            "the file does not end with a newline".into(),
+        ));
     }
     let body_text = &text[..text.len() - 1];
 
@@ -505,6 +587,8 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         nodes: Vec::new(),
         beams: Vec::new(),
         tets: Vec::new(),
+        welds: Vec::new(),
+        cuts: Vec::new(),
         groups: Vec::new(),
         velocities: Vec::new(),
         wheels: Vec::new(),
@@ -517,6 +601,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
     let mut beam_pairs: HashSet<(u32, u32)> = HashSet::new();
     let mut solid_names: HashSet<String> = HashSet::new();
     let mut tet_sets: HashSet<[u32; 4]> = HashSet::new();
+    let mut weld_pairs: HashSet<(u32, u32)> = HashSet::new();
     let mut velocity_nodes: HashSet<u32> = HashSet::new();
     let mut car = CarLines::default();
     let mut version = 0u32;
@@ -531,13 +616,21 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
             continue;
         }
         if let Some(p) = line.find('\r') {
-            return Err(err(n, Some(line[..p].chars().count() + 1), "carriage return: the file must use \\n line endings".into()));
+            return Err(err(
+                n,
+                Some(line[..p].chars().count() + 1),
+                "carriage return: the file must use \\n line endings".into(),
+            ));
         }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if let Some(p) = line.find('\t') {
-            return Err(err(n, Some(line[..p].chars().count() + 1), "tab: tokens are separated by single spaces".into()));
+            return Err(err(
+                n,
+                Some(line[..p].chars().count() + 1),
+                "tab: tokens are separated by single spaces".into(),
+            ));
         }
         let mut items = Vec::new();
         let mut col = 1usize;
@@ -548,14 +641,19 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
             items.push((col, piece));
             col += piece.chars().count() + 1;
         }
-        let mut t = Toks { line: n, items, pos: 0, end_col: col - 1 };
+        let mut t = Toks {
+            line: n,
+            items,
+            pos: 0,
+            end_col: col - 1,
+        };
         let (kc, kw) = t.next("keyword")?;
         let this_rank = match section_rank(kw) {
             Some(r) => r,
             None => {
                 return Err(t.err(
                     Some(kc),
-                    format!("unknown keyword `{kw}` (expected material, solid, node, beam, tet, group, velocity, wheel, suspension, tyre, controls or plane)"),
+                    format!("unknown keyword `{kw}` (expected material, solid, node, beam, tet, weld, cut, group, velocity, wheel, suspension, tyre, controls or plane)"),
                 ));
             }
         };
@@ -569,7 +667,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         if this_rank < rank {
             return Err(t.err(
                 Some(kc),
-                format!("`{kw}` after a later section: lines come in the order material, solid, node, beam, tet, group, velocity, wheel, suspension, tyre, controls, plane"),
+                format!("`{kw}` after a later section: lines come in the order material, solid, node, beam, tet, weld, cut, group, velocity, wheel, suspension, tyre, controls, plane"),
             ));
         }
         rank = this_rank;
@@ -601,7 +699,10 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                     positive(&t, c, "break_strain", v)?;
                     if let Some(y) = yield_strain {
                         if y >= v {
-                            return Err(t.err(Some(c), format!("break_strain {v} must be above yield_strain {y}")));
+                            return Err(t.err(
+                                Some(c),
+                                format!("break_strain {v} must be above yield_strain {y}"),
+                            ));
                         }
                     }
                     break_strain = Some(v);
@@ -611,12 +712,29 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                     t.keyword("unload_return")?;
                     let (c, v) = t.number("unload_return")?;
                     if !(v > 0.0 && v <= 1.0) {
-                        return Err(t.err(Some(c), format!("unload_return {v} must be > 0 and <= 1")));
+                        return Err(
+                            t.err(Some(c), format!("unload_return {v} must be > 0 and <= 1"))
+                        );
                     }
                     unload_return = Some(v);
                 }
+                let mut fail_force = None;
+                if t.peek().map(|p| p.1) == Some("fail_force") {
+                    t.keyword("fail_force")?;
+                    let (c, v) = t.number("fail_force")?;
+                    positive(&t, c, "fail_force", v)?;
+                    fail_force = Some(v);
+                }
                 t.done()?;
-                body.materials.push(Material { name: name.to_string(), stiffness, damping, yield_strain, break_strain, unload_return });
+                body.materials.push(Material {
+                    name: name.to_string(),
+                    stiffness,
+                    damping,
+                    yield_strain,
+                    break_strain,
+                    unload_return,
+                    fail_force,
+                });
             }
             "solid" => {
                 if body.solids.len() >= MAX_SOLIDS {
@@ -670,7 +788,10 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                 let (pa, pb) = (body.nodes[node_ids[&a]].pos, body.nodes[node_ids[&b]].pos);
                 let dist = (pb - pa).length();
                 if dist == 0.0 {
-                    return Err(t.err(Some(ac), format!("zero-length beam: nodes {a} and {b} are at the same position")));
+                    return Err(t.err(
+                        Some(ac),
+                        format!("zero-length beam: nodes {a} and {b} are at the same position"),
+                    ));
                 }
                 let mut rest = dist;
                 if t.peek().is_none() && !dist.is_finite() {
@@ -684,9 +805,17 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                 }
                 t.done()?;
                 if !beam_pairs.insert((a.min(b), a.max(b))) {
-                    return Err(t.err(Some(ac), format!("duplicate beam between nodes {a} and {b}")));
+                    return Err(t.err(
+                        Some(ac),
+                        format!("duplicate beam between nodes {a} and {b}"),
+                    ));
                 }
-                body.beams.push(BodyBeam { a, b, material: mat.to_string(), rest });
+                body.beams.push(BodyBeam {
+                    a,
+                    b,
+                    material: mat.to_string(),
+                    rest,
+                });
             }
             "group" => {
                 let (nc, name) = t.name("group name")?;
@@ -698,23 +827,34 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                     if nodes.is_empty() || t.peek().is_some() {
                         let (c, id) = t.id("group member")?;
                         if !node_ids.contains_key(&id) {
-                            return Err(t.err(Some(c), format!("group `{name}` names missing node {id}")));
+                            return Err(
+                                t.err(Some(c), format!("group `{name}` names missing node {id}"))
+                            );
                         }
                         if nodes.contains(&id) {
-                            return Err(t.err(Some(c), format!("group `{name}` lists node {id} twice")));
+                            return Err(
+                                t.err(Some(c), format!("group `{name}` lists node {id} twice"))
+                            );
                         }
                         nodes.push(id);
                     } else {
                         break;
                     }
                 }
-                body.groups.push(Group { name: name.to_string(), nodes });
+                body.groups.push(Group {
+                    name: name.to_string(),
+                    nodes,
+                });
             }
             "velocity" => {
                 let (gc, gname) = t.name("group name")?;
                 let group = match body.groups.iter().find(|g| g.name == gname) {
                     Some(g) => g,
-                    None => return Err(t.err(Some(gc), format!("velocity names unknown group `{gname}`"))),
+                    None => {
+                        return Err(
+                            t.err(Some(gc), format!("velocity names unknown group `{gname}`"))
+                        )
+                    }
                 };
                 if body.velocities.iter().any(|v| v.group == gname) {
                     return Err(t.err(Some(gc), format!("group `{gname}` already has a velocity")));
@@ -726,7 +866,10 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                         return Err(t.err(Some(gc), format!("node {id} would get a second velocity (groups with a velocity must not share nodes)")));
                     }
                 }
-                body.velocities.push(Velocity { group: gname.to_string(), velocity });
+                body.velocities.push(Velocity {
+                    group: gname.to_string(),
+                    velocity,
+                });
             }
             "wheel" => {
                 let wheel = parse_wheel(&mut t, &body, &node_ids)?;
@@ -745,6 +888,26 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                 let c = parse_controls(&mut t, &body, kc)?;
                 body.controls = Some(c);
             }
+            "weld" => {
+                if body.welds.len() >= MAX_WELDS {
+                    return Err(t.err(
+                        Some(kc),
+                        format!("too many welds: a body has at most {MAX_WELDS} (MAX_WELDS)"),
+                    ));
+                }
+                let weld = parse_weld(&mut t, &body, &node_ids, &mut weld_pairs)?;
+                body.welds.push(weld);
+            }
+            "cut" => {
+                if body.cuts.len() >= MAX_CUTS {
+                    return Err(t.err(
+                        Some(kc),
+                        format!("too many cuts: a body has at most {MAX_CUTS} (MAX_CUTS)"),
+                    ));
+                }
+                let cut = parse_cut(&mut t)?;
+                body.cuts.push(cut);
+            }
             _ => {
                 let point = t.vec3("plane point")?;
                 let normal = t.vec3("plane normal")?;
@@ -757,20 +920,101 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         }
     }
     if body.nodes.is_empty() {
-        return Err(err(last_line, None, "empty body: the file has no nodes".into()));
+        return Err(err(
+            last_line,
+            None,
+            "empty body: the file has no nodes".into(),
+        ));
     }
     for (w, &(line, col)) in body.wheels.iter().zip(&car.wheel_at) {
         if !car.suspended.contains(&w.name) {
-            return Err(err(line, Some(col), format!("wheel `{}` has no `suspension` line", w.name)));
+            return Err(err(
+                line,
+                Some(col),
+                format!("wheel `{}` has no `suspension` line", w.name),
+            ));
         }
         if !car.tyred.contains(&w.name) {
-            return Err(err(line, Some(col), format!("wheel `{}` has no `tyre` line", w.name)));
+            return Err(err(
+                line,
+                Some(col),
+                format!("wheel `{}` has no `tyre` line", w.name),
+            ));
         }
     }
     if let (Some(&(line, _)), None) = (car.wheel_at.first(), &body.controls) {
-        return Err(err(line, Some(1), "the body has wheels but no `controls` line".into()));
+        return Err(err(
+            line,
+            Some(1),
+            "the body has wheels but no `controls` line".into(),
+        ));
     }
     Ok(body)
+}
+
+/// `weld <a> <b> strength <F> stiffness <k> [damping <c>]` (version 4).
+fn parse_weld(
+    t: &mut Toks,
+    body: &Body,
+    node_ids: &HashMap<u32, usize>,
+    pairs: &mut HashSet<(u32, u32)>,
+) -> Result<SpotWeld, ParseError> {
+    let (ac, a) = t.id("weld node a")?;
+    let (bc, b) = t.id("weld node b")?;
+    for (c, id) in [(ac, a), (bc, b)] {
+        if !node_ids.contains_key(&id) {
+            return Err(t.err(Some(c), format!("weld to missing node {id}")));
+        }
+    }
+    if a == b {
+        return Err(t.err(Some(bc), format!("weld from node {a} to itself")));
+    }
+    let (_, strength) = t.positive_field("strength", "strength")?;
+    let (_, stiffness) = t.positive_field("stiffness", "stiffness")?;
+    let mut damping = 0.0;
+    if t.peek().map(|p| p.1) == Some("damping") {
+        damping = t.nonnegative_field("damping", "damping")?.1;
+    }
+    t.done()?;
+    let (pa, pb) = (body.nodes[node_ids[&a]].pos, body.nodes[node_ids[&b]].pos);
+    if (pb - pa).length() == 0.0 {
+        return Err(t.err(
+            Some(ac),
+            format!("zero-length weld: nodes {a} and {b} are at the same position"),
+        ));
+    }
+    if !pairs.insert((a.min(b), a.max(b))) {
+        return Err(t.err(
+            Some(ac),
+            format!("duplicate weld between nodes {a} and {b}"),
+        ));
+    }
+    Ok(SpotWeld {
+        a,
+        b,
+        strength,
+        stiffness,
+        damping,
+    })
+}
+
+/// `cut <x1> <y1> <z1> <x2> <y2> <z2> radius <r> energy <U>` (version 4).
+fn parse_cut(t: &mut Toks) -> Result<Blade, ParseError> {
+    let p0 = t.vec3("cut start")?;
+    let p1 = t.vec3("cut end")?;
+    let (_, radius) = t.positive_field("radius", "radius")?;
+    let (_, energy) = t.positive_field("energy", "energy")?;
+    t.done()?;
+    if (p1 - p0).length() == 0.0 {
+        let col = t.items.get(1).map(|p| p.0);
+        return Err(t.err(col, "cut has zero length".into()));
+    }
+    Ok(Blade {
+        p0,
+        p1,
+        radius,
+        energy,
+    })
 }
 
 /// `solid <name> plateau_stress <Pa> yield_strain <e> damping_ratio <z>` (version 3), with
@@ -999,7 +1243,11 @@ fn tet_size(p: [Vec3; 4]) -> TetSize {
 
 /// `wheel <name> mount <id> [<id> ...] radius <r> width <w> mass <m> inertia <i>
 /// steerable <yes|no> driven <yes|no> braked <yes|no>`
-fn parse_wheel(t: &mut Toks, body: &Body, node_ids: &HashMap<u32, usize>) -> Result<Wheel, ParseError> {
+fn parse_wheel(
+    t: &mut Toks,
+    body: &Body,
+    node_ids: &HashMap<u32, usize>,
+) -> Result<Wheel, ParseError> {
     let (nc, name) = t.name("wheel name")?;
     if body.wheels.iter().any(|w| w.name == name) {
         return Err(t.err(Some(nc), format!("duplicate wheel `{name}`")));
@@ -1009,17 +1257,26 @@ fn parse_wheel(t: &mut Toks, body: &Body, node_ids: &HashMap<u32, usize>) -> Res
     loop {
         match t.peek() {
             Some((c, "radius")) if mount.is_empty() => {
-                return Err(t.err(Some(c), format!("wheel `{name}` needs at least one mount node")));
+                return Err(t.err(
+                    Some(c),
+                    format!("wheel `{name}` needs at least one mount node"),
+                ));
             }
             Some((_, "radius")) | None if !mount.is_empty() => break,
             _ => {}
         }
         let (c, id) = t.id("mount node")?;
         if !node_ids.contains_key(&id) {
-            return Err(t.err(Some(c), format!("wheel `{name}` is mounted on missing node {id}")));
+            return Err(t.err(
+                Some(c),
+                format!("wheel `{name}` is mounted on missing node {id}"),
+            ));
         }
         if mount.contains(&id) {
-            return Err(t.err(Some(c), format!("wheel `{name}`: mount lists node {id} twice")));
+            return Err(t.err(
+                Some(c),
+                format!("wheel `{name}`: mount lists node {id} twice"),
+            ));
         }
         mount.push(id);
     }
@@ -1031,11 +1288,26 @@ fn parse_wheel(t: &mut Toks, body: &Body, node_ids: &HashMap<u32, usize>) -> Res
     let driven = t.flag("driven")?;
     let braked = t.flag("braked")?;
     t.done()?;
-    Ok(Wheel { name: name.to_string(), mount, radius, width, mass, inertia, steerable, driven, braked })
+    Ok(Wheel {
+        name: name.to_string(),
+        mount,
+        radius,
+        width,
+        mass,
+        inertia,
+        steerable,
+        driven,
+        braked,
+    })
 }
 
 /// The wheel a suspension or tyre line names: it must exist and not have one already.
-fn claim_wheel<'a>(t: &mut Toks<'a>, body: &Body, taken: &mut HashSet<String>, what: &str) -> Result<&'a str, ParseError> {
+fn claim_wheel<'a>(
+    t: &mut Toks<'a>,
+    body: &Body,
+    taken: &mut HashSet<String>,
+    what: &str,
+) -> Result<&'a str, ParseError> {
     let (wc, wname) = t.name("wheel name")?;
     if !body.wheels.iter().any(|w| w.name == wname) {
         return Err(t.err(Some(wc), format!("{what} names unknown wheel `{wname}`")));
@@ -1047,7 +1319,11 @@ fn claim_wheel<'a>(t: &mut Toks<'a>, body: &Body, taken: &mut HashSet<String>, w
 }
 
 /// `suspension <wheel> spring <k> damper <c> rest <length> travel <min> <max>`
-fn parse_suspension(t: &mut Toks, body: &Body, car: &mut CarLines) -> Result<Suspension, ParseError> {
+fn parse_suspension(
+    t: &mut Toks,
+    body: &Body,
+    car: &mut CarLines,
+) -> Result<Suspension, ParseError> {
     let wheel = claim_wheel(t, body, &mut car.suspended, "suspension")?;
     let (_, spring) = t.positive_field("spring", "spring rate")?;
     let (_, damper) = t.nonnegative_field("damper", "damper rate")?;
@@ -1060,12 +1336,22 @@ fn parse_suspension(t: &mut Toks, body: &Body, car: &mut CarLines) -> Result<Sus
         return Err(t.err(Some(minc), format!("travel min {travel_min} must be >= 0")));
     }
     if travel_min >= travel_max {
-        return Err(t.err(Some(minc), format!("travel min {travel_min} must be below travel max {travel_max}")));
+        return Err(t.err(
+            Some(minc),
+            format!("travel min {travel_min} must be below travel max {travel_max}"),
+        ));
     }
     if !(travel_min < rest && rest < travel_max) {
         return Err(t.err(Some(rc), format!("rest length {rest} must be inside the travel ({travel_min}, {travel_max}), off both stops")));
     }
-    Ok(Suspension { wheel: wheel.to_string(), spring, damper, rest, travel_min, travel_max })
+    Ok(Suspension {
+        wheel: wheel.to_string(),
+        spring,
+        damper,
+        rest,
+        travel_min,
+        travel_max,
+    })
 }
 
 /// `tyre <wheel> mu <mu> radial_stiffness <k> radial_damping <c> long_stiffness <cx>
@@ -1078,14 +1364,24 @@ fn parse_tyre(t: &mut Toks, body: &Body, car: &mut CarLines) -> Result<Tyre, Par
     let (_, long_stiffness) = t.positive_field("long_stiffness", "long_stiffness")?;
     let (_, lat_stiffness) = t.positive_field("lat_stiffness", "lat_stiffness")?;
     t.done()?;
-    Ok(Tyre { wheel: wheel.to_string(), mu, radial_stiffness, radial_damping, long_stiffness, lat_stiffness })
+    Ok(Tyre {
+        wheel: wheel.to_string(),
+        mu,
+        radial_stiffness,
+        radial_damping,
+        long_stiffness,
+        lat_stiffness,
+    })
 }
 
 /// `controls max_steer_deg <a> max_drive_torque <t> max_brake_torque <t>
 /// [rolling_resistance <c_rr>] [drag_area <CdA>]`
 fn parse_controls(t: &mut Toks, body: &Body, kc: usize) -> Result<Controls, ParseError> {
     if body.controls.is_some() {
-        return Err(t.err(Some(kc), "second `controls` line: a body has at most one".into()));
+        return Err(t.err(
+            Some(kc),
+            "second `controls` line: a body has at most one".into(),
+        ));
     }
     if body.wheels.is_empty() {
         return Err(t.err(Some(kc), "`controls` without any wheel".into()));
@@ -1093,7 +1389,10 @@ fn parse_controls(t: &mut Toks, body: &Body, kc: usize) -> Result<Controls, Pars
     t.keyword("max_steer_deg")?;
     let (sc, max_steer_deg) = t.number("max_steer_deg")?;
     if !(max_steer_deg > 0.0 && max_steer_deg < 90.0) {
-        return Err(t.err(Some(sc), format!("max_steer_deg {max_steer_deg} must be > 0 and < 90")));
+        return Err(t.err(
+            Some(sc),
+            format!("max_steer_deg {max_steer_deg} must be > 0 and < 90"),
+        ));
     }
     let (dc, max_drive_torque) = t.positive_field("max_drive_torque", "max_drive_torque")?;
     let (bc, max_brake_torque) = t.positive_field("max_brake_torque", "max_brake_torque")?;
@@ -1115,7 +1414,10 @@ fn parse_controls(t: &mut Toks, body: &Body, kc: usize) -> Result<Controls, Pars
         (bc, "braked", body.wheels.iter().any(|w| w.braked)),
     ] {
         if !any {
-            return Err(t.err(Some(c), format!("no wheel is {what}, so this control would act on nothing")));
+            return Err(t.err(
+                Some(c),
+                format!("no wheel is {what}, so this control would act on nothing"),
+            ));
         }
     }
     Ok(Controls {
@@ -1128,7 +1430,7 @@ fn parse_controls(t: &mut Toks, body: &Body, kc: usize) -> Result<Controls, Pars
 }
 
 /// The headers this parser reads, for messages.
-const HEADERS: &str = "`bsn 1`, `bsn 2` or `bsn 3`";
+const HEADERS: &str = "`bsn 1`, `bsn 2`, `bsn 3` or `bsn 4`";
 
 /// The version on line 1, 1 to `VERSION`.
 fn parse_header(line: &str) -> Result<u32, ParseError> {
@@ -1150,11 +1452,11 @@ fn parse_header(line: &str) -> Result<u32, ParseError> {
         Some(v) if (1..=VERSION).contains(&v) => Ok(v),
         Some(v) => Err(err(
             Some(5),
-            format!("unknown version {v}: this parser reads versions 1, 2 and 3"),
+            format!("unknown version {v}: this parser reads versions 1, 2, 3 and 4"),
         )),
         None if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => Err(err(
             Some(5),
-            format!("unknown version {rest}: this parser reads versions 1, 2 and 3"),
+            format!("unknown version {rest}: this parser reads versions 1, 2, 3 and 4"),
         )),
         None => Err(err(
             Some(5),
@@ -1175,15 +1477,21 @@ fn yes_no(b: bool) -> &'static str {
 }
 
 /// The canonical text of a body (the one `parse` reads back to an equal body). The header is
-/// the lowest version that holds the body: `bsn 3` with a solid or a tet, else `bsn 2` with car
-/// sections, else `bsn 1`. A beam's rest length is written only when it is not exactly the
-/// distance between its nodes. Panics if the body is not one `parse` could produce (a beam
-/// naming a missing node, for example).
+/// the lowest version that holds the body: `bsn 4` with a weld or a cut, else `bsn 3` with a
+/// solid or a tet, else `bsn 2` with car sections, else `bsn 1`. A beam's rest length is written
+/// only when it is not exactly the distance between its nodes. Panics if the body is not one
+/// `parse` could produce (a beam naming a missing node, for example).
 pub fn write(body: &Body) -> String {
     let pos: HashMap<u32, Vec3> = body.nodes.iter().map(|n| (n.id, n.pos)).collect();
-    let has_car = !body.wheels.is_empty() || !body.suspensions.is_empty() || !body.tyres.is_empty() || body.controls.is_some();
+    let has_car = !body.wheels.is_empty()
+        || !body.suspensions.is_empty()
+        || !body.tyres.is_empty()
+        || body.controls.is_some();
     let has_solids = !body.solids.is_empty() || !body.tets.is_empty();
-    let version = if has_solids {
+    let has_failure = !body.welds.is_empty() || !body.cuts.is_empty();
+    let version = if has_failure {
+        4
+    } else if has_solids {
         3
     } else if has_car {
         2
@@ -1192,7 +1500,10 @@ pub fn write(body: &Body) -> String {
     };
     let mut s = format!("bsn {version}\n");
     for m in &body.materials {
-        s.push_str(&format!("material {} stiffness {} damping {}", m.name, m.stiffness, m.damping));
+        s.push_str(&format!(
+            "material {} stiffness {} damping {}",
+            m.name, m.stiffness, m.damping
+        ));
         if let Some(y) = m.yield_strain {
             s.push_str(&format!(" yield_strain {y}"));
         }
@@ -1201,6 +1512,9 @@ pub fn write(body: &Body) -> String {
         }
         if let Some(u) = m.unload_return {
             s.push_str(&format!(" unload_return {u}"));
+        }
+        if let Some(f) = m.fail_force {
+            s.push_str(&format!(" fail_force {f}"));
         }
         s.push('\n');
     }
@@ -1211,7 +1525,10 @@ pub fn write(body: &Body) -> String {
         ));
     }
     for n in &body.nodes {
-        s.push_str(&format!("node {} {} {} {} mass {}\n", n.id, n.pos.x, n.pos.y, n.pos.z, n.mass));
+        s.push_str(&format!(
+            "node {} {} {} {} mass {}\n",
+            n.id, n.pos.x, n.pos.y, n.pos.z, n.mass
+        ));
     }
     for b in &body.beams {
         s.push_str(&format!("beam {} {} {}", b.a, b.b, b.material));
@@ -1225,6 +1542,22 @@ pub fn write(body: &Body) -> String {
         let [a, b, c, d] = t.nodes;
         s.push_str(&format!("tet {a} {b} {c} {d} {}\n", t.solid));
     }
+    for w in &body.welds {
+        s.push_str(&format!(
+            "weld {} {} strength {} stiffness {}",
+            w.a, w.b, w.strength, w.stiffness
+        ));
+        if w.damping != 0.0 {
+            s.push_str(&format!(" damping {}", w.damping));
+        }
+        s.push('\n');
+    }
+    for c in &body.cuts {
+        s.push_str(&format!(
+            "cut {} {} {} {} {} {} radius {} energy {}\n",
+            c.p0.x, c.p0.y, c.p0.z, c.p1.x, c.p1.y, c.p1.z, c.radius, c.energy
+        ));
+    }
     for g in &body.groups {
         s.push_str(&format!("group {}", g.name));
         for id in &g.nodes {
@@ -1233,7 +1566,10 @@ pub fn write(body: &Body) -> String {
         s.push('\n');
     }
     for v in &body.velocities {
-        s.push_str(&format!("velocity {} {} {} {}\n", v.group, v.velocity.x, v.velocity.y, v.velocity.z));
+        s.push_str(&format!(
+            "velocity {} {} {} {}\n",
+            v.group, v.velocity.x, v.velocity.y, v.velocity.z
+        ));
     }
     for w in &body.wheels {
         s.push_str(&format!("wheel {} mount", w.name));

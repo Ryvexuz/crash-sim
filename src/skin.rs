@@ -129,6 +129,8 @@ pub fn compile(editor: &Editor, spec: &Spec<'_>) -> Result<Coupled, String> {
             tyres: Vec::new(),
             controls: None,
             planes: Vec::new(),
+            welds: Vec::new(),
+            cuts: Vec::new(),
         },
     };
     let material = body

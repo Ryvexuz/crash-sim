@@ -1,11 +1,12 @@
-use crate::{Body, BreakEvent, Config, Sample, Sim};
+use crate::{Body, BreakEvent, Config, FractureEvent, FractureKind, Sample, Sim};
 
 /// Everything a body run produces: the samples of the good steps, the first contact time, every
-/// beam break, and the run's verdict.
+/// beam break, every opt-in fracture, and the run's verdict.
 pub struct Report {
     pub samples: Vec<Sample>,
     pub first_contact_s: Option<f64>,
     pub breaks: Vec<BreakEvent>,
+    pub fractures: Vec<FractureEvent>,
     pub result: Result<(), String>,
 }
 
@@ -41,7 +42,10 @@ pub fn run_checked_with_contact(cfg: &Config) -> (Vec<Sample>, Option<f64>, Resu
 
 /// Like `run_checked_with_contact`, for a body loaded from a `.bsn` file. A refused body or
 /// config comes back as the error with no samples.
-pub fn run_body_checked_with_contact(cfg: &Config, body: &Body) -> (Vec<Sample>, Option<f64>, Result<(), String>) {
+pub fn run_body_checked_with_contact(
+    cfg: &Config,
+    body: &Body,
+) -> (Vec<Sample>, Option<f64>, Result<(), String>) {
     let r = run_body_report(cfg, body);
     (r.samples, r.first_contact_s, r.result)
 }
@@ -50,7 +54,13 @@ pub fn run_body_checked_with_contact(cfg: &Config, body: &Body) -> (Vec<Sample>,
 pub fn run_body_report(cfg: &Config, body: &Body) -> Report {
     match Sim::from_body(cfg.clone(), body) {
         Ok(sim) => run_sim(sim),
-        Err(e) => Report { samples: Vec::new(), first_contact_s: None, breaks: Vec::new(), result: Err(e) },
+        Err(e) => Report {
+            samples: Vec::new(),
+            first_contact_s: None,
+            breaks: Vec::new(),
+            fractures: Vec::new(),
+            result: Err(e),
+        },
     }
 }
 
@@ -64,11 +74,23 @@ fn run_sim(mut sim: Sim) -> Report {
         sim.advance();
         if let Err(e) = sim.check() {
             let result = Err(format!("unstable at t = {:.4} s: {e}", sim.sample().t));
-            return Report { samples: out, first_contact_s: sim.first_contact_s, breaks: sim.breaks, result };
+            return Report {
+                samples: out,
+                first_contact_s: sim.first_contact_s,
+                breaks: sim.breaks,
+                fractures: sim.fractures,
+                result,
+            };
         }
         out.push(sim.sample());
     }
-    Report { samples: out, first_contact_s: sim.first_contact_s, breaks: sim.breaks, result: Ok(()) }
+    Report {
+        samples: out,
+        first_contact_s: sim.first_contact_s,
+        breaks: sim.breaks,
+        fractures: sim.fractures,
+        result: Ok(()),
+    }
 }
 
 /// Run the whole sim; panics if the config is refused or the sim blows up.
@@ -84,7 +106,10 @@ pub fn to_csv(samples: &[Sample]) -> String {
     let mut s = String::from(CSV_HEADER);
     s.push('\n');
     for r in samples {
-        s.push_str(&format!("{:.4},{:.6},{:.6},{:.6}\n", r.t, r.min_y, r.center_y, r.max_beam_strain));
+        s.push_str(&format!(
+            "{:.4},{:.6},{:.6},{:.6}\n",
+            r.t, r.min_y, r.center_y, r.max_beam_strain
+        ));
     }
     s
 }
@@ -98,7 +123,10 @@ pub fn to_csv_with_broken(samples: &[Sample]) -> String {
     let mut s = String::from(CSV_HEADER_BROKEN);
     s.push('\n');
     for r in samples {
-        s.push_str(&format!("{:.4},{:.6},{:.6},{:.6},{}\n", r.t, r.min_y, r.center_y, r.max_beam_strain, r.broken_beams));
+        s.push_str(&format!(
+            "{:.4},{:.6},{:.6},{:.6},{}\n",
+            r.t, r.min_y, r.center_y, r.max_beam_strain, r.broken_beams
+        ));
     }
     s
 }
@@ -106,5 +134,34 @@ pub fn to_csv_with_broken(samples: &[Sample]) -> String {
 /// One line per break, `break t=<4 decimals> beam=<index> strain=<6 decimals>` (strain is the
 /// absolute value), each ending in a newline; empty when nothing broke.
 pub fn events_text(breaks: &[BreakEvent]) -> String {
-    breaks.iter().map(|b| format!("break t={:.4} beam={} strain={:.6}\n", b.t, b.beam, b.strain)).collect()
+    breaks
+        .iter()
+        .map(|b| {
+            format!(
+                "break t={:.4} beam={} strain={:.6}\n",
+                b.t, b.beam, b.strain
+            )
+        })
+        .collect()
+}
+
+/// One line per opt-in failure, after the strain-break lines. Empty when nothing failed this way.
+/// `fracture` is a beam force, `tear` is a spot weld, `cut` is a blade.
+pub fn fracture_events_text(events: &[FractureEvent]) -> String {
+    events
+        .iter()
+        .map(|e| match e.kind {
+            FractureKind::Force => format!(
+                "fracture t={:.4} beam={} force={:.6} strain={:.6}\n",
+                e.t, e.index, e.amount, e.strain
+            ),
+            FractureKind::WeldTear => {
+                format!("tear t={:.4} weld={} force={:.6}\n", e.t, e.index, e.amount)
+            }
+            FractureKind::Cut => format!(
+                "cut t={:.4} beam={} energy={:.6} strain={:.6}\n",
+                e.t, e.index, e.amount, e.strain
+            ),
+        })
+        .collect()
 }

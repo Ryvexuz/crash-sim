@@ -49,7 +49,7 @@ pub mod world;
 pub use format::{Body, ParseError};
 pub use physics::*;
 pub use runner::*;
-pub use sim::{Beam, BreakEvent, Config, Sample, Sim};
+pub use sim::{Beam, BreakEvent, Config, Cut, FractureEvent, FractureKind, Sample, Sim, Weld};
 
 pub(crate) use collide::Plane;
 pub(crate) use physics::clearly_within;

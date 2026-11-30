@@ -14,6 +14,9 @@ Moved to [physics/beams.md](physics/beams.md#plastic-beams-yield).
 ## Breaking beams
 Moved to [physics/beams.md](physics/beams.md#breaking-beams).
 
+## Tearing, cutting and fracture
+Opt-in axial fracture, spot-weld tear and blade cutting. Absent unless a file asks for it. [physics/fracture.md](physics/fracture.md).
+
 ## Unloading return (hysteresis)
 Moved to [physics/beams.md](physics/beams.md#unloading-return-hysteresis).
 

@@ -42,6 +42,8 @@ A material of a `.bsn` body may give a `break_strain` b (unitless, > 0, and abov
 - Break time is the end of the substep where the strain was found past b (the first substep end after the true crossing), the same time base as `first_contact_s`. The reported strain is the absolute value at that moment.
 - Deterministic: no state besides positions, velocities, rest lengths and the broken flags; the same input gives the same bytes.
 
+A separate, opt-in failure model (elastic force fracture, spot-weld tear, blade cut) is documented in [fracture.md](fracture.md). It does not run unless the file sets `fail_force`, a `weld` or a `cut`. `break_strain` is unchanged.
+
 Output (body runs only; the cube's output is byte-for-byte what it was): the CSV gets a last column `broken_beams`, the number of beams broken by that sample's time (`CSV_HEADER_BROKEN`, `to_csv_with_broken`); `--events` prints, after the CSV (or the `--summary` line), one line per break, `break t=<4 decimals> beam=<index> strain=<6 decimals>`, in the order they happened (`events_text`). Tests: `tests/breaking.rs`; the golden for the cube is an FNV-1a hash of its CSV taken from the program before breaking existed.
 
 Total energy for a plastic body uses each beam's current rest length (`settle::total_energy` already does), so the energy before and after a yield can be compared directly (`tests/deform.rs`).
