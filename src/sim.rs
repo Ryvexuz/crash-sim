@@ -1,4 +1,7 @@
+mod fracture;
 mod unload;
+
+pub use fracture::{Cut, FractureEvent, FractureKind, Weld};
 
 use super::*;
 
@@ -108,7 +111,9 @@ pub struct Sample {
     pub min_y: f64,
     pub center_y: f64,
     pub max_beam_strain: f64,
-    /// How many beams have broken so far (always 0 for a body with no `break_strain`).
+    /// How many beams are severed (strain break, force fracture or a cut).
+    /// Always 0 when the body has no `break_strain`, no `fail_force` and no `cut`.
+    /// A torn weld is not a beam, so it is not counted here.
     pub broken_beams: usize,
 }
 
@@ -129,6 +134,8 @@ pub(crate) struct DynamicsCheckpoint {
     beams: Vec<Beam>,
     broken: Vec<bool>,
     breaks: Vec<BreakEvent>,
+    welds: Vec<fracture::Weld>,
+    fractures: Vec<FractureEvent>,
     yield_refused: Vec<usize>,
     car: Option<vehicle::Car>,
     first_contact_s: Option<f64>,
@@ -164,11 +171,23 @@ pub struct Sim {
     pub yield_refused: Vec<usize>,
     /// Per beam: the strain beyond which it breaks for good, or None for an unbreakable beam.
     pub break_strain: Vec<Option<f64>>,
+    /// Per beam: elastic axial force (N) past which the beam fractures, or None.
+    /// Absent on every beam of a body that does not opt in, and the pass does not run.
+    pub fail_force: Vec<Option<f64>>,
+    /// True when any beam has a `fail_force`. The cube and every current scenario leave it false.
+    fail_force_on: bool,
     /// Per beam: true once it has broken. A broken beam stays in `beams` (so indices never move)
-    /// but is left out of the solve, the strain checks and the yield pass.
+    /// but is left out of the solve, the strain checks and the yield pass. A force fracture
+    /// or a cut sets the same flag. A weld tear does not.
     pub broken: Vec<bool>,
-    /// Every break so far, in the order they happened (within one substep, by beam index).
+    /// Every strain break so far, in the order they happened (within one substep, by beam index).
     pub breaks: Vec<BreakEvent>,
+    /// Spot welds. Empty unless the file has `weld` lines.
+    pub welds: Vec<Weld>,
+    /// Stationary blades. Empty unless the file has `cut` lines.
+    pub cuts: Vec<Cut>,
+    /// Force fractures, weld tears and cuts, in the order the passes record them.
+    pub fractures: Vec<FractureEvent>,
     /// The wheels, for a sim built by `Sim::from_car` from a body with wheels; None otherwise.
     pub car: Option<vehicle::Car>,
     /// Gravity tilt theta (rad, `set_gravity_tilt`): gravity is g (sin theta, -cos theta, 0).
@@ -277,8 +296,13 @@ impl Sim {
             rest0,
             yield_refused: Vec::new(),
             break_strain,
+            fail_force: vec![None; n_beams],
+            fail_force_on: false,
             broken: vec![false; n_beams],
             breaks: Vec::new(),
+            welds: Vec::new(),
+            cuts: Vec::new(),
+            fractures: Vec::new(),
             car: None,
             gravity_tilt: 0.0,
             solver,
@@ -358,6 +382,16 @@ impl Sim {
         cfg.validate_numbers()?;
         let h = cfg.dt / cfg.substeps as f64;
         let (beams, mass) = (&built.beams, &built.mass);
+        // Welds are explicit springs. They join the step-limit check and nothing
+        // else here: an empty weld list keeps `beams` as the slice the check sees.
+        let welds = fracture::welds_from_body(body, &built.pos)?;
+        let cuts = fracture::cuts_from_body(body)?;
+        let combined = if welds.is_empty() {
+            None
+        } else {
+            Some(fracture::beams_with_welds(beams, &welds))
+        };
+        let limit_beams = combined.as_deref().unwrap_or(beams);
         let car = if with_wheels && !body.wheels.is_empty() {
             let car = vehicle::Car::new(
                 body,
@@ -368,7 +402,7 @@ impl Sim {
                 cfg.gravity,
             )?;
             let (extra_mass, elements) = car.limit_elements(built.mass.len());
-            let limit = step_limit_error(&*solver, h, beams, mass, &extra_mass, &elements);
+            let limit = step_limit_error(&*solver, h, limit_beams, mass, &extra_mass, &elements);
             if let Some(e) = limit {
                 return Err(format!(
                     "{e} (the chassis with its wheels, suspension and tyres)"
@@ -376,7 +410,7 @@ impl Sim {
             }
             Some(car)
         } else {
-            if let Some(e) = step_limit_error(&*solver, h, beams, mass, &[], &[]) {
+            if let Some(e) = step_limit_error(&*solver, h, limit_beams, mass, &[], &[]) {
                 return Err(e);
             }
             None
@@ -403,6 +437,17 @@ impl Sim {
                     .break_strain
             })
             .collect();
+        let fail_force: Vec<Option<f64>> = body
+            .beams
+            .iter()
+            .map(|b| {
+                body.materials
+                    .iter()
+                    .find(|m| m.name == b.material)
+                    .expect("beam names an existing material")
+                    .fail_force
+            })
+            .collect();
         let unload_return: Vec<Option<f64>> = body
             .beams
             .iter()
@@ -425,6 +470,11 @@ impl Sim {
                     return Err(format!(
                         "beam {i}: unload_return {u} must be a number > 0 and <= 1"
                     ));
+                }
+            }
+            if let Some(f) = fail_force[i] {
+                if !(f.is_finite() && f > 0.0) {
+                    return Err(format!("beam {i}: fail_force {f} must be a number > 0"));
                 }
             }
         }
@@ -456,8 +506,13 @@ impl Sim {
             rest0,
             yield_refused: Vec::new(),
             break_strain,
+            fail_force_on: fail_force.iter().any(|f| f.is_some()),
+            fail_force,
             broken: vec![false; n_beams],
             breaks: Vec::new(),
+            welds,
+            cuts,
+            fractures: Vec::new(),
             car,
             gravity_tilt: 0.0,
             solver,
@@ -513,6 +568,11 @@ impl Sim {
             let stretch = (self.pos[b.a] - self.pos[b.b]).length() - b.rest;
             e += 0.5 * b.stiffness * stretch * stretch;
         }
+        // Live welds only. An empty list adds nothing, so a body without welds
+        // keeps the same energy bits.
+        if !self.welds.is_empty() {
+            e += fracture::weld_energy(self);
+        }
         if let Some(car) = &self.car {
             e += car.energy(&self.planes, gv);
         }
@@ -524,8 +584,15 @@ impl Sim {
     /// rest lengths, `apply_yield`, then `apply_unload` once per substep; public passes
     /// let tests measure energy between them.
     pub fn integrate(&mut self, h: f64) {
+        // Weld forces are an explicit kick before the structural step. No welds,
+        // or every weld already torn: this returns before touching a velocity.
+        if !self.welds.is_empty() {
+            fracture::kick(self, h);
+        }
         // Broken beams are not given to the solver at all, so they cannot apply force.
-        let subset = !self.breaks.is_empty();
+        // Strain breaks, force fractures and cuts all set `broken`. Nothing broken:
+        // the full slice, the same one the cube has always used.
+        let subset = self.broken.iter().any(|b| *b);
         if self.car.is_none() && self.gravity_tilt == 0.0 {
             // The plain path for the legacy solver: the cube's output stays byte-for-byte what
             // it was. A solver that handles contact skips `collide::apply`.
@@ -657,6 +724,30 @@ impl Sim {
         n
     }
 
+    /// Fracture every unbroken beam whose elastic axial force exceeds `fail_force`.
+    /// Strain breaks are applied first (`apply_breaks`), so a beam that fails both
+    /// tests in one substep is a strain break only. Returns how many fractured.
+    pub fn apply_force_fracture(&mut self, substep: u32, h: f64) -> usize {
+        fracture::apply_force(self, substep, h)
+    }
+
+    /// Tear every live weld whose tensile elastic force exceeds its strength.
+    /// Compression does not tear. Returns how many tore. Velocities are not changed.
+    pub fn apply_weld_tears(&mut self, substep: u32, h: f64) -> usize {
+        fracture::apply_tears(self, substep, h)
+    }
+
+    /// Sever live beams that meet a blade and can pay its fracture energy.
+    /// Returns how many were cut.
+    pub fn apply_cuts(&mut self, substep: u32, h: f64) -> usize {
+        fracture::apply_cuts(self, substep, h)
+    }
+
+    /// The explicit weld kick `integrate` runs before the structural step.
+    pub fn kick_welds(&mut self, h: f64) {
+        fracture::kick(self, h);
+    }
+
     /// Plastic flow, after a substep. For every beam with a yield strain y (t = y + YIELD_EPS),
     /// strain s = (len - rest) / rest and rest0 its rest length when the sim was built:
     ///     stretched (s > t):                 rest' = len / (1 + y)    so that (len - rest') / rest' = +y
@@ -742,6 +833,8 @@ impl Sim {
             beams: self.beams.clone(),
             broken: self.broken.clone(),
             breaks: self.breaks.clone(),
+            welds: self.welds.clone(),
+            fractures: self.fractures.clone(),
             yield_refused: self.yield_refused.clone(),
             car: self.car.clone(),
             first_contact_s: self.first_contact_s,
@@ -754,6 +847,8 @@ impl Sim {
         self.beams.clone_from(&saved.beams);
         self.broken.clone_from(&saved.broken);
         self.breaks.clone_from(&saved.breaks);
+        self.welds.clone_from(&saved.welds);
+        self.fractures.clone_from(&saved.fractures);
         self.yield_refused.clone_from(&saved.yield_refused);
         self.car.clone_from(&saved.car);
         self.first_contact_s = saved.first_contact_s;
@@ -774,6 +869,15 @@ impl Sim {
         // would leave the strain at the yield strain, so a beam with both limits could never
         // reach its break strain.
         self.apply_breaks(substep, h);
+        if self.fail_force_on {
+            fracture::apply_force(self, substep, h);
+        }
+        if !self.welds.is_empty() {
+            fracture::apply_tears(self, substep, h);
+        }
+        if !self.cuts.is_empty() {
+            fracture::apply_cuts(self, substep, h);
+        }
         if let Some(mask) = broken_when_stepped {
             self.commit_rests(&mask);
         }
@@ -797,7 +901,7 @@ impl Sim {
             min_y,
             center_y,
             max_beam_strain,
-            broken_beams: self.breaks.len(),
+            broken_beams: self.broken.iter().filter(|b| **b).count(),
         }
     }
 

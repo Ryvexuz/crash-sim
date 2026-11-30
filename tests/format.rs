@@ -155,7 +155,7 @@ fn random_body(rng: &mut Rng) -> Body {
         .map(|i| {
             let y = if rng.below(2) == 0 { Some(rng.positive()) } else { None };
             let b = if rng.below(2) == 0 { Some(y.unwrap_or(0.0) * 2.0 + rng.positive()) } else { None };
-            Material { name: format!("m{i}"), stiffness: rng.positive(), damping: if rng.below(3) == 0 { 0.0 } else { rng.positive() }, yield_strain: y, break_strain: b, unload_return: None }
+            Material { name: format!("m{i}"), stiffness: rng.positive(), damping: if rng.below(3) == 0 { 0.0 } else { rng.positive() }, yield_strain: y, break_strain: b, unload_return: None, fail_force: None }
         })
         .collect();
     let n_nodes = 1 + rng.below(9) as u32;
@@ -315,6 +315,8 @@ fn random_body(rng: &mut Rng) -> Body {
         tyres,
         controls,
         planes,
+        welds: Vec::new(),
+        cuts: Vec::new(),
     }
 }
 
@@ -467,10 +469,10 @@ fn refuse_missing_header() {
 #[test]
 fn refuse_unknown_version() {
     expect(
-        "bsn 4\nnode 0 0 0 0 mass 1\n",
+        "bsn 5\nnode 0 0 0 0 mass 1\n",
         1,
         Some(5),
-        "unknown version 4",
+        "unknown version 5",
     );
     expect(
         "bsn 0\nnode 0 0 0 0 mass 1\n",
@@ -999,6 +1001,9 @@ fn v3_with(from: &str, to: &str) -> String {
 
 #[path = "format/v3.rs"]
 mod v3;
+
+#[path = "format/fracture.rs"]
+mod fracture_format;
 
 #[test]
 fn refuse_car_sections_out_of_order() {

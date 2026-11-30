@@ -1,7 +1,13 @@
 use super::*;
 
 /// Five optional numeric flags parsed together.
-type FiveOpt = (Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+type FiveOpt = (
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+);
 
 /// The next argument as text, or a usage error naming the flag.
 fn text_arg(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
@@ -627,14 +633,20 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) {
         eprintln!("--settle-by, --settle-hold, --settle-speed, --energy-rise and --energy-gain need --settle-report");
         usage()
     }
-    let (samples, first_contact, breaks, result) = match &body {
+    let (samples, first_contact, breaks, fractures, result) = match &body {
         Some(b) => {
             let r = run_body_report(&cfg, b);
-            (r.samples, r.first_contact_s, r.breaks, r.result)
+            (
+                r.samples,
+                r.first_contact_s,
+                r.breaks,
+                r.fractures,
+                r.result,
+            )
         }
         None => {
             let (s, f, r) = run_checked_with_contact(&cfg);
-            (s, f, Vec::new(), r)
+            (s, f, Vec::new(), Vec::new(), r)
         }
     };
     // The run's own error is reported first, before any output write, so a failed write
@@ -671,6 +683,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) {
     }
     if events && !breaks.is_empty() {
         emit(&events_text(&breaks));
+    }
+    if events && !fractures.is_empty() {
+        emit(&fracture_events_text(&fractures));
     }
     if result.is_err() {
         exit(1);

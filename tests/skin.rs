@@ -28,6 +28,7 @@ fn steel(stiffness: f64, damping: f64) -> Material {
         yield_strain: None,
         break_strain: None,
         unload_return: None,
+        fail_force: None,
     }
 }
 
@@ -108,6 +109,8 @@ fn box_body(pts: &[Vec3]) -> Body {
         tyres: Vec::new(),
         controls: None,
         planes: Vec::new(),
+        welds: Vec::new(),
+        cuts: Vec::new(),
     }
 }
 

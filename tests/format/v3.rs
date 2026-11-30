@@ -85,18 +85,18 @@ fn refuse_solid_or_tet_before_version_3() {
 }
 
 #[test]
-fn refuse_unknown_version_names_version_3_as_read() {
+fn refuse_unknown_version_names_every_version_this_parser_reads() {
     expect(
-        "bsn 4\nnode 0 0 0 0 mass 1\n",
+        "bsn 5\nnode 0 0 0 0 mass 1\n",
         1,
         Some(5),
-        "unknown version 4: this parser reads versions 1, 2 and 3",
+        "unknown version 5: this parser reads versions 1, 2, 3 and 4",
     );
     expect(
         "bsn x\n",
         1,
         Some(5),
-        "the first line must be `bsn 1`, `bsn 2` or `bsn 3`",
+        "the first line must be `bsn 1`, `bsn 2`, `bsn 3` or `bsn 4`",
     );
 }
 

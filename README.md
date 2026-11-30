@@ -30,7 +30,7 @@ cargo test --offline
 
 - [docs/BENCH.md](docs/BENCH.md): Timing harness (`examples/bench.rs`).
 - [docs/DRIVE_FEEL.md](docs/DRIVE_FEEL.md): Why the car drives "like ice" (measure only).
-- [docs/FORMAT.md](docs/FORMAT.md): The `.bsn` format, versions 1, 2 and 3.
+- [docs/FORMAT.md](docs/FORMAT.md): The `.bsn` format, versions 1, 2, 3 and 4.
 - [docs/M5-SOLVER.md](docs/M5-SOLVER.md): m5 design note: which higher-fidelity crash-zone solver.
 - [docs/NET.md](docs/NET.md): Lockstep net messages (n20-25a).
 - [docs/PERF_HOTSPOTS.md](docs/PERF_HOTSPOTS.md): Performance hot spots: the 3.6 run.
@@ -175,6 +175,16 @@ for 0.04 s, drops 8.044 mm and the `rpl` text loads back to the same bytes.
 four frames at 10 fps, is an H.264 MP4 of 1710 bytes; decoding it still shows the
 point. CI installs FFmpeg on the Windows runner. An image editor, a timeline and
 generated sound are not in this change.
+
+## Tearing and cutting
+
+A body can opt in to three failure rules, documented in
+[docs/physics/fracture.md](docs/physics/fracture.md). A material `fail_force` severs a beam
+when the elastic axial force passes it. A `weld` line is a spot weld that tears in
+tension. A `cut` line is a blade capsule that severs a beam when the beam's kinetic
+energy along the cut can pay the fracture energy. Files that set none of these,
+including both NHTSA cars, run as before. No threshold was fitted to Accent or Rio.
+The blade does not push, welds have no shear, and nothing here is a validated crash test.
 
 ## Pulse comparison
 

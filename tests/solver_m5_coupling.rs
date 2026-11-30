@@ -305,6 +305,7 @@ fn m5_same_input_same_bytes() {
         yield_strain: None,
         break_strain: None,
         unload_return: None,
+        fail_force: None,
     });
     add_grid(&mut b, 3, 2, 2, 0.2, Vec3::new(0.0, 100.0, 0.0), 1.0);
     b.nodes.sort_by_key(|n| n.id);
@@ -384,6 +385,7 @@ fn m5_coupling_creates_no_energy() {
         yield_strain: None,
         break_strain: None,
         unload_return: None,
+        fail_force: None,
     });
     add_grid(&mut b, 4, 2, 2, c, Vec3::new(0.0, 100.0, 0.0), 1.0);
     add_tet_cells(&mut b, 0..2, 2, 2, "s");

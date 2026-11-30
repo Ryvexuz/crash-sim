@@ -259,6 +259,8 @@ fn m5_body() -> Body {
         tyres: Vec::new(),
         controls: None,
         planes: Vec::new(),
+        welds: Vec::new(),
+        cuts: Vec::new(),
     }
 }
 
