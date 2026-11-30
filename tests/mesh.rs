@@ -223,3 +223,144 @@ fn extruded_nose_follows_the_accent_into_the_wall() {
     let err = (vert_delta - node_delta).length();
     assert!(err < 1e-9, "nose offset changed by {err} m");
 }
+
+#[test]
+fn plain_mesh_stays_bsm_1_and_paint_is_bsm_2() {
+    let mut ed = Editor::new(unit_box());
+    let before = write_mesh(ed.mesh());
+    assert!(before.starts_with("bsm 1\n"), "{before}");
+    assert!(!before.contains("material "));
+    let loaded = parse_mesh(&before).unwrap();
+    assert!(loaded.materials.iter().all(|m| m.is_plain()));
+    assert_eq!(write_mesh(&loaded), before);
+
+    let front = front_faces(ed.mesh());
+    ed.select(&front).unwrap();
+    let primer = crash_sim::mesh::FaceMaterial::new(
+        "primer",
+        crash_sim::mesh::Paint::new(0.6, 0.1, 0.05).unwrap(),
+    )
+    .unwrap();
+    ed.paint_selected(primer).unwrap();
+    let saved = write_mesh(ed.mesh());
+    assert!(saved.starts_with("bsm 2\n"), "{saved}");
+    assert!(
+        saved.contains("material default 0.75 0.75 0.75\n"),
+        "{saved}"
+    );
+    assert!(saved.contains("material primer 0.6 0.1 0.05\n"), "{saved}");
+    let painted = parse_mesh(&saved).unwrap();
+    assert_eq!(write_mesh(&painted), saved);
+    assert_eq!(painted.materials[front[0]].name, "primer");
+    assert!(painted.materials.iter().any(|m| m.is_plain()));
+    assert!(ed.undo());
+    assert_eq!(write_mesh(ed.mesh()), before);
+    assert!(!ed.undo());
+}
+
+#[test]
+fn a_bsm_2_file_that_only_restates_the_default_paint_is_bsm_1() {
+    let text = "\
+bsm 2
+material default 0.75 0.75 0.75
+vert 0 0 0 0
+vert 1 1 0 0
+vert 2 0 1 0
+face 0 default 0 1 2
+";
+    let mesh = parse_mesh(text).unwrap();
+    assert!(mesh.materials[0].is_plain());
+    let written = write_mesh(&mesh);
+    assert!(written.starts_with("bsm 1\n"), "{written}");
+    assert_eq!(write_mesh(&parse_mesh(&written).unwrap()), written);
+}
+
+#[test]
+fn extrude_copies_paint_onto_the_new_faces() {
+    let mut ed = Editor::new(unit_box());
+    let front = front_faces(ed.mesh());
+    ed.select(&front).unwrap();
+    ed.paint_selected(
+        crash_sim::mesh::FaceMaterial::new(
+            "primer",
+            crash_sim::mesh::Paint::new(0.2, 0.3, 0.4).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let before_faces = ed.mesh().faces.len();
+    ed.extrude_selected(0.2).unwrap();
+    assert!(ed.mesh().faces.len() > before_faces);
+    assert_eq!(ed.mesh().materials.len(), ed.mesh().faces.len());
+    assert_eq!(ed.mesh().materials[front[0]].name, "primer");
+    assert!(ed.mesh().materials[before_faces..]
+        .iter()
+        .all(|m| m.name == "primer"));
+    assert!(ed.mesh().materials.iter().any(|m| m.is_plain()));
+    let saved = write_mesh(ed.mesh());
+    assert_eq!(write_mesh(&parse_mesh(&saved).unwrap()), saved);
+    assert!(ed.undo());
+    assert_eq!(ed.mesh().materials[front[0]].name, "primer");
+    assert_eq!(ed.mesh().faces.len(), before_faces);
+}
+
+#[test]
+fn bad_paint_and_a_bsm_1_material_line_are_refused() {
+    assert!(parse_mesh("bsm 3\n")
+        .unwrap_err()
+        .contains("bsm 1 and bsm 2"));
+    let with_material = "\
+bsm 1
+material primer 1 0 0
+vert 0 0 0 0
+vert 1 1 0 0
+vert 2 0 1 0
+face 0 0 1 2
+";
+    let err = parse_mesh(with_material).unwrap_err();
+    assert!(err.contains("needs bsm 2"), "{err}");
+    let bad_colour = "\
+bsm 2
+material primer 1.2 0 0
+vert 0 0 0 0
+vert 1 1 0 0
+vert 2 0 1 0
+face 0 primer 0 1 2
+";
+    assert!(parse_mesh(bad_colour).unwrap_err().contains("from 0 to 1"));
+    let unused = "\
+bsm 2
+material primer 1 0 0
+material spare 0 1 0
+vert 0 0 0 0
+vert 1 1 0 0
+vert 2 0 1 0
+face 0 primer 0 1 2
+";
+    assert!(parse_mesh(unused).unwrap_err().contains("not used"));
+
+    let mut ed = Editor::new(unit_box());
+    ed.select(&[0]).unwrap();
+    ed.paint_selected(
+        crash_sim::mesh::FaceMaterial::new(
+            "primer",
+            crash_sim::mesh::Paint::new(1.0, 0.0, 0.0).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    ed.select(&[1]).unwrap();
+    let err = ed
+        .paint_selected(
+            crash_sim::mesh::FaceMaterial::new(
+                "primer",
+                crash_sim::mesh::Paint::new(0.0, 1.0, 0.0).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap_err();
+    assert!(err.contains("different paint"), "{err}");
+    assert_eq!(ed.undo_depth(), 1);
+    assert!(crash_sim::mesh::Paint::new(0.0, -0.1, 0.0).is_err());
+    assert!(crash_sim::mesh::FaceMaterial::new("1paint", crash_sim::mesh::Paint::DEFAULT).is_err());
+}

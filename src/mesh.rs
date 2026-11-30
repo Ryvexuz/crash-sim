@@ -1,10 +1,11 @@
-//! A polygon mesh you can select, move and extrude, then undo and save.
+//! A polygon mesh you can select, move, extrude and paint, then undo and save.
 //!
-//! This is the first piece of Stage 5 (3D creation): edit a car body and save it. The mesh is
-//! the outer skin of a rectangular node lattice, which is how the crash-sim cars are laid out.
-//! Posing the skin from the chassis node positions makes an extruded nose follow the bulkhead
-//! through a crash. The skin does not apply forces. Paint, a procedural track and sculpting
-//! are the rest of the stage.
+//! This is Stage 5 (3D creation): edit a car body and save it. The mesh is the outer skin of a
+//! rectangular node lattice, which is how the crash-sim cars are laid out. Posing the skin from
+//! the chassis node positions makes an extruded nose follow the bulkhead through a crash.
+//! `skin::compile` is the other direction: the skin becomes nodes, beams and mass the solver
+//! steps, and `Coupled::pose` reads the solved positions back. A procedural track and sculpting
+//! are outlined in `docs/STAGE5.md` and are not implemented here.
 
 use crate::format::Body;
 use crate::vec3::Vec3;
@@ -12,10 +13,77 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Vertices and faces. A face is a loop of vertex indices, counter-clockwise when seen from
 /// the outside. The same vertex is shared by every face that meets there.
+///
+/// `materials` has one entry per face. A mesh whose every face is [`FaceMaterial::plain`]
+/// is written as `bsm 1` with no material lines. Any other paint is `bsm 2`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
     pub pos: Vec<Vec3>,
     pub faces: Vec<Vec<u32>>,
+    pub materials: Vec<FaceMaterial>,
+}
+
+/// Linear RGB paint. Each channel is finite and in 0..=1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paint {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+}
+
+impl Paint {
+    /// The colour of [`FaceMaterial::plain`]: a neutral grey that `bsm 1` leaves unwritten.
+    pub const DEFAULT: Paint = Paint {
+        r: 0.75,
+        g: 0.75,
+        b: 0.75,
+    };
+
+    pub fn new(r: f64, g: f64, b: f64) -> Result<Self, String> {
+        for (name, v) in [("r", r), ("g", g), ("b", b)] {
+            if !(v.is_finite() && (0.0..=1.0).contains(&v)) {
+                return Err(format!(
+                    "paint {name} {v} must be a finite number from 0 to 1"
+                ));
+            }
+        }
+        Ok(Self { r, g, b })
+    }
+}
+
+/// Surface material of one face: a name and a paint colour.
+///
+/// This is not a beam material. Stiffness and mass live on the `.bsn` body and on
+/// [`crate::skin::MassFrom`]. Repainting a face does not change the solver.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceMaterial {
+    pub name: String,
+    pub paint: Paint,
+}
+
+impl FaceMaterial {
+    pub const DEFAULT_NAME: &'static str = "default";
+
+    pub fn plain() -> Self {
+        Self {
+            name: Self::DEFAULT_NAME.to_string(),
+            paint: Paint::DEFAULT,
+        }
+    }
+
+    pub fn new(name: impl Into<String>, paint: Paint) -> Result<Self, String> {
+        let name = name.into();
+        if !material_name_ok(&name) {
+            return Err(format!(
+                "material name `{name}` must start with a letter or `_` and then use only letters, digits and `_`"
+            ));
+        }
+        Ok(Self { name, paint })
+    }
+
+    pub fn is_plain(&self) -> bool {
+        self.name == Self::DEFAULT_NAME && self.paint == Paint::DEFAULT
+    }
 }
 
 /// One edit session. Each successful move or extrude can be undone back to the mesh and the
@@ -54,11 +122,26 @@ impl Mesh {
         Some(c * (1.0 / f.len() as f64))
     }
 
+    /// Area (m²) from Newell's method, or None when the face index or a vertex is missing.
+    /// A face with fewer than 3 vertices or a zero normal has area 0.
+    pub fn face_area(&self, face: usize) -> Option<f64> {
+        let n = self.face_newell(face)?;
+        Some(0.5 * n.length())
+    }
+
     /// Outward unit normal from Newell's method, or None when the face is degenerate.
     pub fn face_normal(&self, face: usize) -> Option<Vec3> {
         let f = self.faces.get(face)?;
         if f.len() < 3 {
             return None;
+        }
+        self.face_newell(face)?.normalized()
+    }
+
+    fn face_newell(&self, face: usize) -> Option<Vec3> {
+        let f = self.faces.get(face)?;
+        if f.len() < 3 {
+            return Some(Vec3::ZERO);
         }
         let mut n = Vec3::ZERO;
         for i in 0..f.len() {
@@ -68,7 +151,7 @@ impl Mesh {
             n.y += (a.z - b.z) * (a.x + b.x);
             n.z += (a.x - b.x) * (a.y + b.y);
         }
-        n.normalized()
+        Some(n)
     }
 
     /// Signed volume (m³) of a closed mesh whose faces wind outward. A fan from the first
@@ -204,9 +287,11 @@ pub fn skin_from_lattice(points: &[Vec3]) -> Result<Mesh, String> {
             }
         }
     }
+    let materials = vec![FaceMaterial::plain(); faces.len()];
     let mesh = Mesh {
         pos: points.to_vec(),
         faces,
+        materials,
     };
     if !mesh.is_closed() {
         return Err("lattice skin was not closed".into());
@@ -316,6 +401,9 @@ impl Editor {
         if self.selected.is_empty() {
             return Err("nothing is selected".into());
         }
+        if self.mesh.materials.len() != self.mesh.faces.len() {
+            return Err("each face needs one material".into());
+        }
         let selected: Vec<usize> = self.selected.iter().copied().collect();
         let mut vertex_normal: BTreeMap<u32, Vec3> = BTreeMap::new();
         let mut directed: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -356,21 +444,59 @@ impl Editor {
             }
         }
         for &f in &selected {
-            for i in 0..self.mesh.faces[f].len() {
+            let mat = self.mesh.materials[f].clone();
+            let edge_count = self.mesh.faces[f].len();
+            for i in 0..edge_count {
                 let a = self.mesh.faces[f][i];
-                let b = self.mesh.faces[f][(i + 1) % self.mesh.faces[f].len()];
+                let b = self.mesh.faces[f][(i + 1) % edge_count];
                 if directed.contains(&(b, a)) {
                     continue;
                 }
                 let a2 = new_of[&a];
                 let b2 = new_of[&b];
                 self.mesh.faces.push(vec![a, b, b2, a2]);
+                self.mesh.materials.push(mat.clone());
             }
         }
         for &f in &selected {
             for v in &mut self.mesh.faces[f] {
                 *v = new_of[v];
             }
+        }
+        Ok(())
+    }
+
+    /// Paint every selected face with `material`. One name has one paint: a face that is
+    /// not selected already using that name with a different colour is refused, and the
+    /// mesh is left unchanged. The edit undoes.
+    pub fn paint_selected(&mut self, material: FaceMaterial) -> Result<(), String> {
+        if self.selected.is_empty() {
+            return Err("nothing is selected".into());
+        }
+        if self.mesh.materials.len() != self.mesh.faces.len() {
+            return Err("each face needs one material".into());
+        }
+        if !material_name_ok(&material.name) {
+            return Err(format!(
+                "material name `{}` must start with a letter or `_` and then use only letters, digits and `_`",
+                material.name
+            ));
+        }
+        Paint::new(material.paint.r, material.paint.g, material.paint.b)?;
+        for (i, existing) in self.mesh.materials.iter().enumerate() {
+            if self.selected.contains(&i) {
+                continue;
+            }
+            if existing.name == material.name && existing.paint != material.paint {
+                return Err(format!(
+                    "material `{}` already has a different paint",
+                    material.name
+                ));
+            }
+        }
+        self.push_undo();
+        for &f in &self.selected {
+            self.mesh.materials[f] = material.clone();
         }
         Ok(())
     }
@@ -448,21 +574,60 @@ impl Editor {
 const MAX_VERTS: usize = 100_000;
 const MAX_FACES: usize = 100_000;
 
+/// The newest `bsm` version this parser reads. Version 1 is still loaded: it has no material
+/// lines, and every face becomes [`FaceMaterial::plain`].
+pub const BSM_VERSION: u32 = 2;
+
 /// Canonical text. `parse_mesh(write_mesh(m))` equals `m`, and a canonical file writes back
-/// to the same bytes.
+/// to the same bytes. A mesh whose every face is plain paint is `bsm 1`. Any other paint is
+/// `bsm 2`, with one `material` line per name in the order the faces first use them.
 pub fn write_mesh(mesh: &Mesh) -> String {
-    let mut s = String::from("bsm 1\n");
+    let version = if all_plain(mesh) { 1 } else { 2 };
+    let mats = if version == 2 {
+        face_materials(mesh)
+    } else {
+        Vec::new()
+    };
+    let mut s = format!("bsm {version}\n");
+    if version == 2 {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for mat in &mats {
+            if !seen.insert(mat.name.clone()) {
+                continue;
+            }
+            let p = mat.paint;
+            s.push_str(&format!("material {} {} {} {}\n", mat.name, p.r, p.g, p.b));
+        }
+    }
     for (i, p) in mesh.pos.iter().enumerate() {
         s.push_str(&format!("vert {i} {} {} {}\n", p.x, p.y, p.z));
     }
     for (i, f) in mesh.faces.iter().enumerate() {
         s.push_str(&format!("face {i}"));
+        if version == 2 {
+            s.push_str(&format!(" {}", mats[i].name));
+        }
         for v in f {
             s.push_str(&format!(" {v}"));
         }
         s.push('\n');
     }
     s
+}
+
+fn all_plain(mesh: &Mesh) -> bool {
+    mesh.materials.len() == mesh.faces.len() && mesh.materials.iter().all(|m| m.is_plain())
+}
+
+fn face_materials(mesh: &Mesh) -> Vec<FaceMaterial> {
+    (0..mesh.faces.len())
+        .map(|i| {
+            mesh.materials
+                .get(i)
+                .cloned()
+                .unwrap_or_else(FaceMaterial::plain)
+        })
+        .collect()
 }
 
 pub fn parse_mesh(text: &str) -> Result<Mesh, String> {
@@ -474,11 +639,20 @@ pub fn parse_mesh(text: &str) -> Result<Mesh, String> {
     }
     let mut lines = text.lines();
     let header = lines.next().ok_or("empty file")?;
-    if header != "bsm 1" {
-        return Err(format!("expected `bsm 1`, got `{header}`"));
-    }
+    let version = match header {
+        "bsm 1" => 1,
+        "bsm 2" => 2,
+        other => {
+            return Err(format!(
+                "unknown mesh version `{other}`: this parser reads bsm 1 and bsm 2"
+            ));
+        }
+    };
+    let mut library: Vec<FaceMaterial> = Vec::new();
     let mut pos = Vec::new();
     let mut faces = Vec::new();
+    let mut materials = Vec::new();
+    let mut verts_started = false;
     let mut faces_started = false;
     for (n, line) in lines.enumerate() {
         let line_no = n + 2;
@@ -494,10 +668,42 @@ pub fn parse_mesh(text: &str) -> Result<Mesh, String> {
         }
         let tok: Vec<&str> = line.split(' ').collect();
         match tok.first().copied() {
+            Some("material") => {
+                if version == 1 {
+                    return Err(format!(
+                        "line {line_no}: `material` needs bsm 2: this file is bsm 1"
+                    ));
+                }
+                if verts_started {
+                    return Err(format!("line {line_no}: material after a vert"));
+                }
+                if tok.len() != 5 {
+                    return Err(format!(
+                        "line {line_no}: a material is `material <name> <r> <g> <b>`"
+                    ));
+                }
+                if library.len() >= MAX_FACES {
+                    return Err(format!("too many materials: at most {MAX_FACES}"));
+                }
+                let mat = FaceMaterial::new(
+                    tok[1],
+                    Paint::new(
+                        parse_finite(tok[2], line_no)?,
+                        parse_finite(tok[3], line_no)?,
+                        parse_finite(tok[4], line_no)?,
+                    )?,
+                )
+                .map_err(|e| format!("line {line_no}: {e}"))?;
+                if library.iter().any(|m| m.name == mat.name) {
+                    return Err(format!("line {line_no}: duplicate material `{}`", mat.name));
+                }
+                library.push(mat);
+            }
             Some("vert") => {
                 if faces_started {
                     return Err(format!("line {line_no}: vert after a face"));
                 }
+                verts_started = true;
                 if tok.len() != 5 {
                     return Err(format!("line {line_no}: a vert is `vert <i> <x> <y> <z>`"));
                 }
@@ -516,7 +722,12 @@ pub fn parse_mesh(text: &str) -> Result<Mesh, String> {
             }
             Some("face") => {
                 faces_started = true;
-                if tok.len() < 5 {
+                if version == 2 && tok.len() < 6 {
+                    return Err(format!(
+                        "line {line_no}: a face is `face <i> <material> <v> <v> <v> ...`"
+                    ));
+                }
+                if version == 1 && tok.len() < 5 {
                     return Err(format!("line {line_no}: a face needs at least 3 vertices"));
                 }
                 let i = parse_index(tok[1], line_no)?;
@@ -526,8 +737,23 @@ pub fn parse_mesh(text: &str) -> Result<Mesh, String> {
                 if faces.len() >= MAX_FACES {
                     return Err(format!("too many faces: at most {MAX_FACES}"));
                 }
-                let mut face = Vec::with_capacity(tok.len() - 2);
-                for t in &tok[2..] {
+                let vert_tokens: &[&str] = if version == 2 {
+                    let name = tok[2];
+                    let mat = library
+                        .iter()
+                        .find(|m| m.name == name)
+                        .ok_or_else(|| format!("line {line_no}: unknown material `{name}`"))?;
+                    materials.push(mat.clone());
+                    &tok[3..]
+                } else {
+                    materials.push(FaceMaterial::plain());
+                    &tok[2..]
+                };
+                if vert_tokens.len() < 3 {
+                    return Err(format!("line {line_no}: a face needs at least 3 vertices"));
+                }
+                let mut face = Vec::with_capacity(vert_tokens.len());
+                for t in vert_tokens {
                     let v = parse_index(t, line_no)?;
                     if v >= pos.len() {
                         return Err(format!("line {line_no}: vertex {v} is not declared"));
@@ -549,7 +775,27 @@ pub fn parse_mesh(text: &str) -> Result<Mesh, String> {
     if faces.is_empty() {
         return Err("a mesh needs at least one face".into());
     }
-    Ok(Mesh { pos, faces })
+    if version == 2 {
+        for mat in &library {
+            if !materials.iter().any(|m| m.name == mat.name) {
+                return Err(format!("material `{}` is not used", mat.name));
+            }
+        }
+    }
+    Ok(Mesh {
+        pos,
+        faces,
+        materials,
+    })
+}
+
+fn material_name_ok(name: &str) -> bool {
+    let mut cs = name.chars();
+    match cs.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn parse_index(tok: &str, line: usize) -> Result<usize, String> {
