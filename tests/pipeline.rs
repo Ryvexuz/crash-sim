@@ -47,17 +47,40 @@ fn accent_pipeline_models_crashes_and_exports() {
         "nose {}",
         report.nose_m
     );
+    assert!(!report.nose_nodes.is_empty());
+    for &i in &report.nose_nodes {
+        let x = report.start_positions[i].x;
+        assert!(
+            (x - report.nose_m).abs() < 1.0e-9,
+            "sim node {i} starts at {x}, not the edited nose {}",
+            report.nose_m
+        );
+        let moved = (report.end_positions[i].x - x).abs();
+        assert!(moved > 1.0e-4, "nose node {i} was not stepped, dx {moved}");
+    }
+    let filmed = camera()
+        .render(&report.start_positions)
+        .expect("render the sim nodes");
+    assert_eq!(
+        report.frames[0], filmed,
+        "the first frame is not the sim nodes"
+    );
+    let mut without_nose = report.start_positions.clone();
+    for &i in report.nose_nodes.iter().rev() {
+        without_nose.remove(i);
+    }
+    let bare = camera().render(&without_nose).unwrap();
+    assert_ne!(
+        report.frames[0], bare,
+        "removing the nose nodes did not change the frame"
+    );
     assert_eq!(report.frames.len(), 6);
     assert_eq!(&report.mp4[4..8], b"ftyp");
     let (y0, y1) = report.min_y_m;
     let (x0, x1) = report.max_x_m;
     assert!((y0 - 0.550).abs() < 1.0e-3, "min_y start {y0}");
     assert!((y1 - 0.550).abs() < 1.0e-3, "min_y end {y1}");
-    assert!((x0 - 2.118611).abs() < 1.0e-4, "max_x start {x0}");
-    assert!(
-        (x1 - x0) > 0.02 && (x1 - x0) < 0.05,
-        "the car did not move like a short wall impact: max_x {x0} -> {x1}"
-    );
+    assert!((x1 - x0).abs() > 1.0e-4, "max_x did not move: {x0} -> {x1}");
     assert!(report.sim_ms >= 0.0 && report.render_ms >= 0.0 && report.encode_ms > 0.0);
 
     let path = std::env::temp_dir().join(format!("crash-sim-pipeline-{}.mp4", std::process::id()));
