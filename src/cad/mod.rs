@@ -4,6 +4,15 @@
 //! solid. The same dimensions become a node-beam body the crash sim can throw at a wall, and
 //! the solid writes to STEP and STL. The beam model is not a steel FEM: its stiffness is
 //! `2.5e8 * thickness` so a thicker plate is stiffer and the 0.1 ms step stays stable.
+//!
+//! A crash rail is a constrained 2D section (`sketch`) extruded along its length. Its
+//! longeron stiffness and yield come from the steel and the section (`rail`).
+
+mod rail;
+mod sketch;
+
+pub use rail::{CrashRail, TubeProfile, AXIAL_DAMPING_RATIO, DP590_YIELD_PA, STEEL_YOUNG_PA};
+pub use sketch::{Point2, Sketch};
 
 use truck_meshalgo::prelude::*;
 use truck_modeling::builder;
@@ -11,7 +20,7 @@ use truck_modeling::{Point3, Rad, Solid, Vector3};
 use truck_polymesh::stl::{self, StlType};
 use truck_stepio::out;
 
-/// Mild steel, kg/m³. Used only to turn the solid's volume into node mass.
+/// Mild steel, kg/m³. Plate mass is the solid volume times this. The rail uses it on `A L`.
 pub const STEEL_DENSITY: f64 = 7850.0;
 
 /// A rectangular plate. `thickness` is along x, `height` along y, `length` along z.

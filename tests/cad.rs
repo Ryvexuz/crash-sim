@@ -1,8 +1,9 @@
-//! Stage 8: a dimension-driven plate and a cylinder, exported, then crashed.
+//! Stage 8: a dimension-driven plate and a cylinder, a constrained sketch extruded into a
+//! crash rail, exported, then crashed.
 
 use crash_sim::cad::{
-    bounds, box_solid, cylinder_solid, mesh_of, plate_crash_bsn, step_text, stl_bytes, Plate,
-    STEEL_DENSITY,
+    bounds, box_solid, cylinder_solid, mesh_of, plate_crash_bsn, step_text, stl_bytes, CrashRail,
+    Plate, Point2, Sketch, STEEL_DENSITY,
 };
 use crash_sim::format::parse;
 use crash_sim::world::{Action, Backend, World};
@@ -146,5 +147,259 @@ fn the_cad_plate_is_used_in_a_crash_and_thickness_changes_it() {
     assert!(
         gap > 1.0e-4,
         "doubling the thickness did not change the crush ({thin_crush} vs {thick_crush})"
+    );
+}
+
+fn near(got: f64, expect: f64, tol: f64) -> bool {
+    (got - expect).abs() <= tol
+}
+
+#[test]
+fn a_sketch_meets_distance_horizontal_and_vertical_constraints() {
+    let mut s = Sketch::new();
+    let a = s.point(Point2::new(0.2, -0.3));
+    let b = s.point(Point2::new(2.0, 1.0));
+    s.fix(a, Point2::new(0.0, 0.0)).unwrap();
+    s.fix_x(b, 3.0).unwrap();
+    s.distance(a, b, 5.0).unwrap();
+    let pts = s.solve().expect("3-4-5");
+    assert!(near(pts[a].x, 0.0, 1.0e-9) && near(pts[a].y, 0.0, 1.0e-9));
+    assert!(near(pts[b].x, 3.0, 1.0e-9), "x {}", pts[b].x);
+    assert!(near(pts[b].y, 4.0, 1.0e-9), "y {}", pts[b].y);
+
+    let mut rect = Sketch::new();
+    let p0 = rect.point(Point2::new(0.01, -0.02));
+    let p1 = rect.point(Point2::new(0.07, 0.01));
+    let p2 = rect.point(Point2::new(0.11, 0.09));
+    let p3 = rect.point(Point2::new(-0.02, 0.04));
+    rect.fix(p0, Point2::new(0.0, 0.0)).unwrap();
+    rect.horizontal(p0, p1).unwrap();
+    rect.vertical(p1, p2).unwrap();
+    rect.horizontal(p2, p3).unwrap();
+    rect.vertical(p3, p0).unwrap();
+    rect.horizontal_distance(p0, p1, 0.08).unwrap();
+    rect.vertical_distance(p0, p3, 0.05).unwrap();
+    let r = rect.solve().expect("rectangle");
+    assert!(
+        near(r[p1].x, 0.08, 1.0e-9) && near(r[p1].y, 0.0, 1.0e-9),
+        "{:?}",
+        r[p1]
+    );
+    assert!(
+        near(r[p2].x, 0.08, 1.0e-9) && near(r[p2].y, 0.05, 1.0e-9),
+        "{:?}",
+        r[p2]
+    );
+    assert!(
+        near(r[p3].x, 0.0, 1.0e-9) && near(r[p3].y, 0.05, 1.0e-9),
+        "{:?}",
+        r[p3]
+    );
+
+    let mut same = Sketch::new();
+    let c0 = same.point(Point2::new(1.0, 1.0));
+    let c1 = same.point(Point2::new(2.0, 3.0));
+    same.fix(c0, Point2::new(0.4, 0.7)).unwrap();
+    same.coincident(c0, c1).unwrap();
+    let c = same.solve().expect("coincident");
+    assert!(near(c[c1].x, 0.4, 1.0e-9) && near(c[c1].y, 0.7, 1.0e-9));
+}
+
+#[test]
+fn a_contradictory_sketch_is_refused() {
+    let mut s = Sketch::new();
+    let a = s.point(Point2::new(0.0, 0.0));
+    let b = s.point(Point2::new(1.0, 0.0));
+    s.fix(a, Point2::new(0.0, 0.0)).unwrap();
+    s.fix(b, Point2::new(1.0, 0.0)).unwrap();
+    s.distance(a, b, 5.0).unwrap();
+    let err = s.solve().expect_err("fixed 1 m apart and also 5 m apart");
+    assert!(err.contains("not met") || err.contains("failed"), "{err}");
+    assert!(Sketch::new().distance(0, 1, 0.0).is_err());
+    assert!(Sketch::new().fix(3, Point2::new(0.0, 0.0)).is_err());
+}
+
+/// Hand section of the 60 × 50 × 1.8 mm tube, worked in millimetres.
+///
+/// Inner sides 60 - 2×1.8 = 56.4 mm and 50 - 2×1.8 = 46.4 mm.
+/// Area 60×50 - 56.4×46.4 = 3000 - 2616.96 = 383.04 mm².
+/// I about the 60 mm axis: (60×50³ - 56.4×46.4³) / 12.
+/// 50³ = 125000, 60×125000 = 7_500_000.
+/// 46.4² = 2152.96, 46.4³ = 99897.344, 56.4×99897.344 = 5_634_210.2016.
+/// (7_500_000 - 5_634_210.2016) / 12 = 155_482.4832 mm⁴.
+fn hand_section() -> (f64, f64, f64) {
+    let area_mm2 = 60.0 * 50.0 - 56.4 * 46.4;
+    let i_width_mm4 = (60.0 * 50.0_f64.powi(3) - 56.4 * 46.4_f64.powi(3)) / 12.0;
+    let i_height_mm4 = (50.0 * 60.0_f64.powi(3) - 46.4 * 56.4_f64.powi(3)) / 12.0;
+    (
+        area_mm2 * 1.0e-6,
+        i_width_mm4 * 1.0e-12,
+        i_height_mm4 * 1.0e-12,
+    )
+}
+
+#[test]
+fn the_rail_section_matches_the_hand_calculation() {
+    let (area, i_width, i_height) = hand_section();
+    assert!(near(area, 383.04e-6, 1.0e-12), "area {area}");
+    assert!(near(i_width, 1.554824832e-7, 1.0e-15), "I width {i_width}");
+
+    let rail = CrashRail::front_rail();
+    assert!(near(rail.area(), area, 1.0e-12), "{}", rail.area());
+    // The same area written as the four walls, corners counted once: 2 t (B + H - 2 t).
+    let walls = 2.0 * 0.0018 * (0.060 + 0.050 - 2.0 * 0.0018);
+    assert!(near(rail.area(), walls, 1.0e-12), "{walls}");
+    assert!(near(rail.second_moment_about_width(), i_width, 1.0e-16));
+    assert!(near(rail.second_moment_about_height(), i_height, 1.0e-16));
+    // The same I from the four walls. Flanges take the full width and the corner
+    // squares; webs run between the flanges. d is the flange centroid's offset.
+    let b = 0.060_f64;
+    let h = 0.050_f64;
+    let t = 0.0018_f64;
+    let d = (h - t) / 2.0;
+    let flanges = 2.0 * (b * t.powi(3) / 12.0 + b * t * d * d);
+    let webs = 2.0 * (t * (h - 2.0 * t).powi(3) / 12.0);
+    assert!(near(i_width, flanges + webs, 1.0e-15), "{}", flanges + webs);
+
+    let e = 210.0e9;
+    let sy = 365.0e6;
+    let length = 0.300;
+    let k = e * area / length;
+    assert!(near(k, 268_128_000.0, 1.0), "axial stiffness {k}");
+    assert!(near(rail.axial_stiffness(), k, 1.0e-6));
+    let yield_strain = sy / e;
+    assert!(near(yield_strain, 365.0 / 210_000.0, 1.0e-15));
+    assert!(near(rail.yield_strain(), yield_strain, 1.0e-15));
+    let squash = sy * area;
+    assert!(near(squash, 139_809.6, 1.0e-4), "squash {squash}");
+    assert!(near(rail.squash_force(), squash, 1.0e-4));
+    // Four longerons, each k/4, reach yield at strain sigma/E. The sum of the
+    // forces k_i * strain * L is the squash load.
+    let force = 4.0 * rail.longeron_stiffness() * rail.yield_strain() * length;
+    assert!(near(force, squash, 1.0e-4), "spring force at yield {force}");
+
+    let m_width = sy * i_width / (0.050 / 2.0);
+    let m_height = sy * i_height / (0.060 / 2.0);
+    assert!(near(rail.yield_moment_about_width(), m_width, 1.0e-6));
+    assert!(near(rail.yield_moment_about_height(), m_height, 1.0e-6));
+
+    let mass = 7850.0 * area * length;
+    assert!(near(mass, 0.9020592, 1.0e-9), "mass {mass}");
+    assert!(near(rail.mass_kg(), mass, 1.0e-9));
+
+    // A thicker wall uses the same formulas. 2.0 mm: A = 2*0.002*(0.06+0.05-0.004) = 0.000424.
+    let thicker = CrashRail {
+        wall: 0.002,
+        ..rail
+    };
+    assert!(
+        near(thicker.area(), 0.000424, 1.0e-12),
+        "{}",
+        thicker.area()
+    );
+    assert!(thicker.axial_stiffness() > rail.axial_stiffness());
+}
+
+#[test]
+fn the_extruded_rail_is_the_solved_sketch() {
+    let rail = CrashRail::front_rail();
+    let profile = rail.profile().expect("profile");
+    assert!(
+        near(profile.outer[1].x, 0.060, 1.0e-9),
+        "{:?}",
+        profile.outer[1]
+    );
+    assert!(near(profile.outer[1].y, 0.0, 1.0e-9));
+    assert!(near(profile.outer[2].x, 0.060, 1.0e-9) && near(profile.outer[2].y, 0.050, 1.0e-9));
+    assert!(near(profile.outer[3].x, 0.0, 1.0e-9) && near(profile.outer[3].y, 0.050, 1.0e-9));
+    assert!(
+        near(profile.inner[0].x, 0.0018, 1.0e-9),
+        "{:?}",
+        profile.inner[0]
+    );
+    assert!(near(profile.inner[0].y, 0.0018, 1.0e-9));
+    assert!(near(profile.inner[2].x, 0.060 - 0.0018, 1.0e-9));
+    assert!(near(profile.inner[2].y, 0.050 - 0.0018, 1.0e-9));
+
+    let solid = rail.solid().expect("solid");
+    let mesh = mesh_of(&solid, 1.0e-4);
+    let (dx, dy, dz) = extent(&mesh);
+    assert!(near(dx, 0.300, 1.0e-6), "length {dx}");
+    assert!(near(dy, 0.050, 1.0e-6), "height {dy}");
+    assert!(near(dz, 0.060, 1.0e-6), "width {dz}");
+    let (min, _) = bounds(&mesh);
+    assert!(near(min.y, 0.050, 1.0e-6), "clearance {}", min.y);
+    let vol = mesh.volume();
+    let expect = rail.area() * rail.length;
+    let solid_box = 0.060 * 0.050 * 0.300;
+    assert!(
+        (vol - expect).abs() / expect < 1.0e-4,
+        "tube volume {vol}, section {expect}, solid box {solid_box}"
+    );
+    assert!(
+        (vol - solid_box).abs() / solid_box > 0.5,
+        "the extrusion ignored the hole: volume {vol}"
+    );
+
+    let step = step_text(&solid, "front-rail.step");
+    assert!(step.contains("MANIFOLD_SOLID_BREP"));
+    ruststep::parser::parse(&step).expect("rail STEP");
+}
+
+#[test]
+fn the_rail_crash_beams_use_the_section_not_a_constant() {
+    let rail = CrashRail::front_rail();
+    let text = rail.crash_bsn(15.0, 0.005).expect("bsn");
+    let body = parse(&text).expect("rail bsn");
+    assert_eq!(body.materials.len(), 1);
+    assert_eq!(body.beams.len(), 4);
+    assert_eq!(body.nodes.len(), 8);
+    let mat = &body.materials[0];
+    assert!(near(mat.stiffness, rail.longeron_stiffness(), 1.0e-6));
+    assert!(near(mat.damping, rail.longeron_damping(), 1.0e-6));
+    assert_eq!(mat.yield_strain, Some(rail.yield_strain()));
+    let (area, _, _) = hand_section();
+    let k_hand = 210.0e9 * area / 0.300;
+    assert!(
+        near(4.0 * mat.stiffness, k_hand, 1.0e-4),
+        "{}",
+        mat.stiffness
+    );
+    let c_hand = 0.02 * (k_hand * (7850.0 * area * 0.300)).sqrt() / 4.0;
+    assert!(near(mat.damping, c_hand, 1.0e-6), "damping {}", mat.damping);
+    let mass: f64 = body.nodes.iter().map(|n| n.mass).sum();
+    assert!(near(mass, 7850.0 * area * 0.300, 1.0e-9), "mass {mass}");
+
+    let cfg = Config {
+        duration: 0.002,
+        dt: 0.0001,
+        substeps: 10,
+        gravity: 0.0,
+        tilt: false,
+        drop_height: 0.0,
+        ..Config::default()
+    };
+    let mut world = World::load(cfg, &body, Backend::Legacy, 1).expect("rail loads");
+    for _ in 0..20 {
+        world.step(Action::coast()).expect("rail stays finite");
+    }
+    let yielded = world
+        .sim
+        .beams
+        .iter()
+        .zip(&world.sim.rest0)
+        .any(|(b, rest0)| b.rest < rest0 - 1.0e-6);
+    assert!(yielded, "15 m/s did not take a longeron past yield");
+    let mut min_x = f64::MAX;
+    let mut max_x = f64::MIN;
+    for p in &world.sim.pos {
+        assert!(p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+    }
+    let extent = max_x - min_x;
+    assert!(
+        extent < rail.length && extent > rail.length * 0.9,
+        "extent {extent}"
     );
 }
