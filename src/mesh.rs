@@ -4,8 +4,9 @@
 //! rectangular node lattice, which is how the crash-sim cars are laid out. Posing the skin from
 //! the chassis node positions makes an extruded nose follow the bulkhead through a crash.
 //! `skin::compile` is the other direction: the skin becomes nodes, beams and mass the solver
-//! steps, and `Coupled::pose` reads the solved positions back. A procedural track and sculpting
-//! are outlined in `docs/STAGE5.md` and are not implemented here.
+//! steps, and `Coupled::pose` reads the solved positions back. A sculpt stroke is
+//! [`crate::sculpt`] on top of [`Editor::displace`]. A procedural track ribbon is
+//! [`crate::track_mesh`]. Neither one runs unless something calls it.
 
 use crate::format::Body;
 use crate::vec3::Vec3;
@@ -388,6 +389,73 @@ impl Editor {
         for v in verts {
             self.mesh.pos[v] += delta;
             self.offset[v] += delta;
+        }
+        Ok(())
+    }
+
+    /// Move vertices by `delta` (m), as one undo step. `delta[i]` is the displacement of
+    /// vertex `i`, and the slice must be one entry per vertex. A zero entry stays put, and
+    /// so does its follow offset.
+    ///
+    /// This is the edit [`crate::sculpt`] applies. It is not used by select, move, extrude
+    /// or paint. A refusal leaves the mesh, the selection and both stacks as they were.
+    /// Face loops, materials and the node each vertex follows are unchanged. The follow
+    /// offset of a moved vertex gains the same displacement, which is what [`Self::move_selected`]
+    /// does, so [`Self::pose`] keeps the sculpt when the chassis is put back at the rest pose.
+    ///
+    /// Refuses a length that does not match, a non-finite component, a displacement of every
+    /// vertex by zero, or a result that puts the two ends of any face edge at the same
+    /// position (`length` not finite or not > 0, the same test `skin::compile` uses).
+    pub fn displace(&mut self, delta: &[Vec3]) -> Result<(), String> {
+        if self.offset.len() != self.mesh.pos.len() || self.node.len() != self.mesh.pos.len() {
+            return Err("the editor's follow data does not match the mesh".into());
+        }
+        if delta.len() != self.mesh.pos.len() {
+            return Err(format!(
+                "displacement has {} vertices and the mesh has {}",
+                delta.len(),
+                self.mesh.pos.len()
+            ));
+        }
+        let mut any = false;
+        for (i, d) in delta.iter().enumerate() {
+            if !(d.x.is_finite() && d.y.is_finite() && d.z.is_finite()) {
+                return Err(format!("displacement of vertex {i} is not finite"));
+            }
+            if *d != Vec3::ZERO {
+                any = true;
+            }
+        }
+        if !any {
+            return Err("displacement is zero".into());
+        }
+        for (fi, face) in self.mesh.faces.iter().enumerate() {
+            if face.len() < 2 {
+                return Err(format!("face {fi} has no edge"));
+            }
+            for e in 0..face.len() {
+                let ia = face[e] as usize;
+                let ib = face[(e + 1) % face.len()] as usize;
+                if ia >= self.mesh.pos.len() || ib >= self.mesh.pos.len() {
+                    return Err(format!("face {fi} names a missing vertex"));
+                }
+                let a = self.mesh.pos[ia] + delta[ia];
+                let b = self.mesh.pos[ib] + delta[ib];
+                let rest = (a - b).length();
+                if !(rest.is_finite() && rest > 0.0) {
+                    return Err(format!(
+                        "displacement collapses the edge between vertices {ia} and {ib}"
+                    ));
+                }
+            }
+        }
+        self.push_undo();
+        for (i, d) in delta.iter().enumerate() {
+            if *d == Vec3::ZERO {
+                continue;
+            }
+            self.mesh.pos[i] += *d;
+            self.offset[i] += *d;
         }
         Ok(())
     }
