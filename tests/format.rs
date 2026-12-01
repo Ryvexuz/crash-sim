@@ -317,6 +317,7 @@ fn random_body(rng: &mut Rng) -> Body {
         planes,
         welds: Vec::new(),
         cuts: Vec::new(),
+        voronoi: None,
     }
 }
 

@@ -18,6 +18,10 @@ truck-stepio = "0.3.0"
 # ezpz (MIT) is the 2D sketch solver used by Zoo Design Studio. SolveSpace is GPL and
 # OpenCascade is LGPL, so neither is linked. The crate is edition 2024 (Rust 1.85+).
 ezpz = "0.2.29"
+# spade (MIT OR Apache-2.0) builds the 2D Delaunay dual used by opt-in Voronoi debris.
+# It is already linked through parry. meshless_voronoi's rug and malachite backends are
+# LGPL, so those were not used. voronoid 0.0.2 was not used.
+spade = "=2.15.1"
 
 [dev-dependencies]
 ruststep = "0.4.0"

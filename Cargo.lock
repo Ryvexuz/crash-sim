@@ -178,6 +178,7 @@ dependencies = [
  "ezpz",
  "rapier3d",
  "ruststep",
+ "spade",
  "truck-meshalgo",
  "truck-modeling",
  "truck-polymesh",

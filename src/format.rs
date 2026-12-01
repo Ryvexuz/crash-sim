@@ -1,7 +1,8 @@
 //! The `.bsn` text format (versions 1, 2, 3 and 4): a node-beam body, from version 2 a car on
 //! it (wheels, suspension, tyres, controls), from version 3 solids and the tetrahedra made
-//! of them (docs/M5-SOLVER.md section 9), and from version 4 spot welds and cutting blades
-//! (docs/physics/fracture.md), as data. The grammar is in docs/FORMAT.md. The
+//! of them (docs/M5-SOLVER.md section 9), and from version 4 spot welds, cutting blades
+//! (docs/physics/fracture.md), and an optional Voronoi debris region
+//! (docs/physics/voronoi.md), as data. The grammar is in docs/FORMAT.md. The
 //! parser is strict: every malformed input is a `ParseError` naming the line (and the column
 //! when a token is at fault), never a silent default.
 //!
@@ -14,9 +15,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// The newest version this parser reads. Every older version still loads: version 2 only adds
-/// the car sections, version 3 only the `solid` and `tet` lines, and version 4 only the `weld`
-/// and `cut` lines, so one parser reads all four, and a file may not use a line newer than its
-/// version (docs/FORMAT.md, "Versions").
+/// the car sections, version 3 only the `solid` and `tet` lines, and version 4 the `weld`,
+/// `cut`, and `voronoi` lines, so one parser reads all four, and a file may not use a line newer
+/// than its version (docs/FORMAT.md, "Versions").
 pub const VERSION: u32 = 4;
 
 /// The most `weld` lines a body may have. A car's spot welds are numbered in the thousands;
@@ -26,6 +27,10 @@ pub const MAX_WELDS: usize = 100_000;
 /// The most `cut` lines a body may have. A blade is a scene tool, not a mesh element.
 /// The next line past this is refused.
 pub const MAX_CUTS: usize = 10_000;
+
+/// How many Voronoi seeds one `voronoi` line may ask for. Three is the smallest diagram
+/// spade will build here. Sixteen keeps the clip cheap. A body has at most one such line.
+pub const MAX_VORONOI_SEEDS: u32 = 16;
 
 /// The smallest rest volume (m^3) a `tet` may have: 1 mm^3 (inclusive). A tet below it is
 /// refused by name, which also refuses four coplanar or collinear nodes (volume 0).
@@ -159,6 +164,15 @@ pub struct Blade {
     pub energy: f64,
 }
 
+/// One opt-in Voronoi fracture of a named group. Absent on `Body` means the body never
+/// shatters into debris. See docs/physics/voronoi.md.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoronoiRegion {
+    pub group: String,
+    /// Seed count, 3..=`MAX_VORONOI_SEEDS`.
+    pub seeds: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     pub name: String,
@@ -266,6 +280,9 @@ pub struct Body {
     pub welds: Vec<SpotWeld>,
     /// Version 4: cutting blades, in file order.
     pub cuts: Vec<Blade>,
+    /// Version 4: at most one. The group is shattered into rigid debris after a fracture
+    /// in that group. None on every current scenario and both NHTSA cars.
+    pub voronoi: Option<VoronoiRegion>,
     pub groups: Vec<Group>,
     pub velocities: Vec<Velocity>,
     /// Version 2: in file order. Every wheel has exactly one suspension and one tyre, and a
@@ -504,7 +521,7 @@ fn positive(t: &Toks, col: usize, what: &str, v: f64) -> Result<(), ParseError> 
 }
 
 /// The line keywords in the order they must come.
-const SECTIONS: [&str; 14] = [
+const SECTIONS: [&str; 15] = [
     "material",
     "solid",
     "node",
@@ -513,6 +530,7 @@ const SECTIONS: [&str; 14] = [
     "weld",
     "cut",
     "group",
+    "voronoi",
     "velocity",
     "wheel",
     "suspension",
@@ -528,7 +546,7 @@ const CAR_SECTIONS: [&str; 4] = ["wheel", "suspension", "tyre", "controls"];
 const SOLID_SECTIONS: [&str; 2] = ["solid", "tet"];
 
 /// Keywords a version 1, 2 or 3 file may not use.
-const FAILURE_SECTIONS: [&str; 2] = ["weld", "cut"];
+const FAILURE_SECTIONS: [&str; 3] = ["weld", "cut", "voronoi"];
 
 fn section_rank(keyword: &str) -> Option<usize> {
     SECTIONS.iter().position(|k| *k == keyword)
@@ -589,6 +607,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         tets: Vec::new(),
         welds: Vec::new(),
         cuts: Vec::new(),
+        voronoi: None,
         groups: Vec::new(),
         velocities: Vec::new(),
         wheels: Vec::new(),
@@ -653,7 +672,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
             None => {
                 return Err(t.err(
                     Some(kc),
-                    format!("unknown keyword `{kw}` (expected material, solid, node, beam, tet, weld, cut, group, velocity, wheel, suspension, tyre, controls or plane)"),
+                    format!("unknown keyword `{kw}` (expected material, solid, node, beam, tet, weld, cut, group, voronoi, velocity, wheel, suspension, tyre, controls or plane)"),
                 ));
             }
         };
@@ -667,7 +686,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         if this_rank < rank {
             return Err(t.err(
                 Some(kc),
-                format!("`{kw}` after a later section: lines come in the order material, solid, node, beam, tet, weld, cut, group, velocity, wheel, suspension, tyre, controls, plane"),
+                format!("`{kw}` after a later section: lines come in the order material, solid, node, beam, tet, weld, cut, group, voronoi, velocity, wheel, suspension, tyre, controls, plane"),
             ));
         }
         rank = this_rank;
@@ -846,6 +865,40 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                     nodes,
                 });
             }
+            "voronoi" => {
+                if body.voronoi.is_some() {
+                    return Err(t.err(Some(kc), "a body has at most one voronoi line".into()));
+                }
+                let (gc, gname) = t.name("group name")?;
+                let group = match body.groups.iter().find(|g| g.name == gname) {
+                    Some(g) => g,
+                    None => {
+                        return Err(
+                            t.err(Some(gc), format!("voronoi names unknown group `{gname}`"))
+                        )
+                    }
+                };
+                if group.nodes.len() < 4 {
+                    return Err(t.err(
+                        Some(gc),
+                        format!(
+                            "voronoi group `{gname}` needs at least 4 nodes, it has {}",
+                            group.nodes.len()
+                        ),
+                    ));
+                }
+                t.keyword("seeds")?;
+                let (sc, token) = t.next("seeds")?;
+                let seeds = match seed_count(token) {
+                    Ok(n) => n,
+                    Err(msg) => return Err(t.err(Some(sc), msg)),
+                };
+                t.done()?;
+                body.voronoi = Some(VoronoiRegion {
+                    group: gname.to_string(),
+                    seeds,
+                });
+            }
             "velocity" => {
                 let (gc, gname) = t.name("group name")?;
                 let group = match body.groups.iter().find(|g| g.name == gname) {
@@ -950,6 +1003,24 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         ));
     }
     Ok(body)
+}
+
+/// `seeds` is an integer token, 3..=`MAX_VORONOI_SEEDS`, no sign and no leading zero.
+fn seed_count(token: &str) -> Result<u32, String> {
+    let digits = token.bytes().all(|b| b.is_ascii_digit());
+    if !digits || token.starts_with('0') || token.is_empty() {
+        return Err(format!(
+            "seeds `{token}` must be an integer from 3 to {MAX_VORONOI_SEEDS}"
+        ));
+    }
+    let n: u32 = token
+        .parse()
+        .map_err(|_| format!("seeds `{token}` must be an integer from 3 to {MAX_VORONOI_SEEDS}"))?;
+    if (3..=MAX_VORONOI_SEEDS).contains(&n) {
+        Ok(n)
+    } else {
+        Err(format!("seeds {n} must be from 3 to {MAX_VORONOI_SEEDS}"))
+    }
 }
 
 /// `weld <a> <b> strength <F> stiffness <k> [damping <c>]` (version 4).
@@ -1488,7 +1559,7 @@ pub fn write(body: &Body) -> String {
         || !body.tyres.is_empty()
         || body.controls.is_some();
     let has_solids = !body.solids.is_empty() || !body.tets.is_empty();
-    let has_failure = !body.welds.is_empty() || !body.cuts.is_empty();
+    let has_failure = !body.welds.is_empty() || !body.cuts.is_empty() || body.voronoi.is_some();
     let version = if has_failure {
         4
     } else if has_solids {
@@ -1564,6 +1635,9 @@ pub fn write(body: &Body) -> String {
             s.push_str(&format!(" {id}"));
         }
         s.push('\n');
+    }
+    if let Some(v) = &body.voronoi {
+        s.push_str(&format!("voronoi {} seeds {}\n", v.group, v.seeds));
     }
     for v in &body.velocities {
         s.push_str(&format!(
