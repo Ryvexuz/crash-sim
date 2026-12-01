@@ -25,6 +25,7 @@ pub struct Report {
     pub steps: u32,
     pub min_y_m: (f64, f64),
     pub max_x_m: (f64, f64),
+    pub model_ms: f64,
     pub sim_ms: f64,
     pub render_ms: f64,
     pub encode_ms: f64,
@@ -47,10 +48,12 @@ pub fn run(
     extrude_m: f64,
 ) -> Result<Report, String> {
     let path = path.as_ref();
+    let model_started = Instant::now();
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let body = format::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let (body, mesh_text, nose_nodes) = body_with_extruded_nose(&body, extrude_m)?;
     let nose_m = nose_of(&mesh::parse_mesh(&mesh_text)?);
+    let model_ms = model_started.elapsed().as_secs_f64() * 1.0e3;
 
     let mut studio = Studio::open_car_body(path.display().to_string(), &body, cfg)?;
     let start_positions = studio.positions().to_vec();
@@ -81,6 +84,7 @@ pub fn run(
         steps,
         min_y_m,
         max_x_m,
+        model_ms,
         sim_ms,
         render_ms,
         encode_ms,
