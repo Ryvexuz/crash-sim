@@ -22,6 +22,13 @@ ezpz = "0.2.29"
 # It is already linked through parry. meshless_voronoi's rug and malachite backends are
 # LGPL, so those were not used. voronoid 0.0.2 was not used.
 spade = "=2.15.1"
+# Agent protocol (docs/AGENT.md). Both crates are MIT OR Apache-2.0.
+# The MCP Rust SDK `rmcp` 3.12 is Apache-2.0 (some earlier files remain MIT;
+# its documentation is CC-BY-4.0). It is not linked: it needs Rust 1.88 and tokio.
+# `crash-sim agent --mcp` speaks MCP with these two crates instead, so the
+# existing `cargo test --locked` job covers it. No GPL or LGPL crate is added.
+serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 ruststep = "0.4.0"

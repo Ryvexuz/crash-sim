@@ -1,6 +1,7 @@
 //! Sheet-metal folds of a CAD section, and the crash load of a folded rail.
 //!
-//! The Stage 8 rail (`rail`) is a constrained sketch extruded into a sharp rectangular tube.
+//! The Stage 8 rail (`rail`) is a constrained sketch extruded into a rectangular tube.
+//! The default corners are filleted by 5 mm. A zero fillet is the sharp rectangle.
 //! Its `crash_bsn` yields at the squash load, the force that yields the whole section in
 //! pure compression. A thin tube crushed end-on does not do that. The walls fold, and the
 //! mean force of those folds is lower. This module folds the solved section as sheet metal
@@ -33,13 +34,14 @@
 //! arithmetic checks are tests. They are not a fit to a crash pulse.
 //!
 //! For a rectangle the same sources take `C` as the mean of the two outer sides. The Stage
-//! 8 section is the sharp 60 mm × 50 mm rectangle, so `C` is 55 mm. The papers those
-//! dimensions come from also put a 5 mm fillet on the corners. The sketch has no fillet,
-//! and this load does not invent one.
+//! 8 section is 60 mm × 50 mm, so `C` is 55 mm. The default rail sketch fillets those
+//! corners by 5 mm. The fillet changes the area. It does not change the outer sides, so
+//! this load is the same number on the filleted tube and on the sharp one.
 //!
-//! `σ0` is the rail's yield, 365 MPa. It is not the mean of yield and tensile strength, and
-//! it is not raised for strain rate. Two published Cowper-Symonds pairs for mild steel
-//! differ by a lot; neither is applied. The static force is the whole model.
+//! `σ0` is the rail's yield, 365 MPa. That is the default flow stress. The mean of yield
+//! and tensile strength is computed and not used as the plateau. Nothing here is raised
+//! for strain rate. Two published Cowper-Symonds pairs for mild steel differ by a lot;
+//! neither is applied. The static force is the whole model.
 //!
 //! Abramowicz and Jones expect the symmetric mode only for `C/t` above about 40.8. Below
 //! about 7.5 the mode is extensional and this function refuses the section. Between the
@@ -64,7 +66,9 @@
 //! does not use `Pm`. Its plateau is the squash load of its own cross-section, `σy t`
 //! times the developed length.
 
-use super::rail::{CrashRail, TubeProfile, AXIAL_DAMPING_RATIO, DP590_YIELD_PA, STEEL_YOUNG_PA};
+use super::rail::{
+    CrashRail, TubeProfile, AXIAL_DAMPING_RATIO, DP590_TENSILE_PA, DP590_YIELD_PA, STEEL_YOUNG_PA,
+};
 use super::sketch::Point2;
 use super::STEEL_DENSITY;
 
@@ -83,6 +87,18 @@ pub const THIN_WALL_MIN_SIDE_RATIO: f64 = 7.5;
 /// `C/t` above which they expect the symmetric mode. The formula is still evaluated below
 /// this; [`FoldedRail::in_symmetric_band`] reports the distinction.
 pub const SYMMETRIC_MODE_MIN_SIDE_RATIO: f64 = 40.8;
+
+/// Mode B, as one review writes it: `35.54 (C/t)^(1/3) + 1.65 (C/t)^(2/3) + 1`, times `M0`.
+/// It is not clear whether κ is already in those coefficients. [`mode_b_fold_force`] evaluates
+/// them as written. [`MODE_B_UPPER_FRONT_RAIL_N`] is the other reading Lazlo stated for this rail.
+pub const MODE_B_CUBE_COEFF: f64 = 35.54;
+pub const MODE_B_SQUARE_COEFF: f64 = 1.65;
+pub const MODE_B_OFFSET: f64 = 1.0;
+
+/// Lazlo's upper reading of mode B for the front rail at 365 MPa, in newtons.
+/// The expression above, on the same section, is the lower reading. This upper figure is
+/// the one he stated. It is not recomputed from a second coefficient in this file.
+pub const MODE_B_UPPER_FRONT_RAIL_N: f64 = 49_200.0;
 
 /// Arc samples a radiused bend contributes to an open sheet's crash body, including the
 /// far tangent. A sharp crease contributes no sample beyond the crease itself.
@@ -340,6 +356,45 @@ pub fn mean_fold_force(
     Ok(pm)
 }
 
+/// The 1983 superfolding element, which omits the effective crushing distance.
+///
+/// The secondary account of that formula is the 1984 load times κ, about 27% lower.
+/// It is a bound. It is not the crash plateau.
+pub fn pre_kappa_fold_force(
+    side_a: f64,
+    side_b: f64,
+    thickness: f64,
+    flow_stress: f64,
+) -> Result<f64, String> {
+    Ok(mean_fold_force(side_a, side_b, thickness, flow_stress)? * AJ1984_KAPPA)
+}
+
+/// Asymmetric mixed mode B from the review's coefficients, times `M0`, with κ left as written.
+/// The front rail is in this mode's `C/t` band. The crash plateau does not switch to this.
+pub fn mode_b_fold_force(
+    side_a: f64,
+    side_b: f64,
+    thickness: f64,
+    flow_stress: f64,
+) -> Result<f64, String> {
+    let c = mean_side(side_a, side_b, thickness)?;
+    check_flow(flow_stress)?;
+    let ct = c / thickness;
+    let cbrt = ct.cbrt();
+    let coeff = MODE_B_CUBE_COEFF * cbrt + MODE_B_SQUARE_COEFF * cbrt * cbrt + MODE_B_OFFSET;
+    let m0 = flow_stress * thickness * thickness / 4.0;
+    let pm = coeff * m0;
+    if !pm.is_finite() || pm <= 0.0 {
+        return Err("the mode B folding load is not finite and > 0".into());
+    }
+    Ok(pm)
+}
+
+/// `(yield + tensile) / 2`. A published alternative flow stress. Not the default.
+pub fn average_flow_stress_pa() -> f64 {
+    0.5 * (DP590_YIELD_PA + DP590_TENSILE_PA)
+}
+
 /// Half-length of one symmetric fold, metres.
 pub fn half_fold_length(side_a: f64, side_b: f64, thickness: f64) -> Result<f64, String> {
     let c = mean_side(side_a, side_b, thickness)?;
@@ -390,8 +445,12 @@ pub struct FoldedRail {
 }
 
 impl FoldedRail {
-    /// Fold `rail.profile()`. The blank is the mid-surface of the sharp tube: four creases,
-    /// inner radius 0 and k-factor 0, so a corner adds no arc the sketch does not have.
+    /// Fold `rail.profile()`.
+    ///
+    /// A sharp tube is four creases, inner radius 0 and k-factor 0, so a corner adds no
+    /// arc the sketch does not have. A filleted tube follows the mid-surface: each corner
+    /// is a quarter-circle whose neutral radius is the fillet minus half the wall, and the
+    /// k-factor is 0.5 so that radius is the neutral line.
     pub fn from_rail(rail: &CrashRail) -> Result<Self, String> {
         let profile = rail.profile()?;
         let mid = std::array::from_fn(|i| {
@@ -400,49 +459,22 @@ impl FoldedRail {
                 0.5 * (profile.outer[i].y + profile.inner[i].y),
             )
         });
-        let mut bends = Vec::with_capacity(3);
-        for i in 0..3 {
-            let flange = dist(mid[i], mid[i + 1]);
-            let angle = turn(mid[i], mid[i + 1], mid[(i + 2) % 4]);
-            if !flange.is_finite() || flange <= 0.0 || !angle.is_finite() {
-                return Err("the solved section did not give a finite fold".into());
-            }
-            bends.push(Bend {
-                flange,
-                angle,
-                inner_radius: 0.0,
-            });
-        }
-        let tail = dist(mid[3], mid[0]);
-        let sheet = SheetFold {
-            thickness: rail.wall,
-            k_factor: 0.0,
-            bends,
-            tail,
-        };
-        sheet.check()?;
-        let along = (mid[1].x - mid[0].x, mid[1].y - mid[0].y);
-        let pose = Pose2 {
-            z: mid[0].x,
-            y: mid[0].y,
-            dir_z: along.0,
-            dir_y: along.1,
+        let (sheet, pose) = if rail.fillet == 0.0 {
+            sharp_sheet(rail, &mid)?
+        } else {
+            filleted_sheet(rail, &profile)?
         };
         let pts = sheet.section_from(pose, 1)?;
         let end = pts.last().copied().ok_or("the fold produced no points")?;
-        let close = (end.z - mid[0].x).hypot(end.y - mid[0].y);
+        // A filleted loop starts on a straight, not on the corner `mid` names.
+        let (home_z, home_y) = if rail.fillet == 0.0 {
+            (mid[0].x, mid[0].y)
+        } else {
+            (pose.z, pose.y)
+        };
+        let close = (end.z - home_z).hypot(end.y - home_y);
         if close > 1.0e-8 {
             return Err(format!("the folded section missed its start by {close} m"));
-        }
-        // Four corners of a rectangle, each a left turn near a right angle. A solved
-        // sketch that is not that rectangle is refused rather than folded anyway.
-        for (i, corner) in corner_turns(&mid).iter().enumerate() {
-            let off = (corner - std::f64::consts::FRAC_PI_2).abs();
-            if off > 1.0e-6 {
-                return Err(format!(
-                    "corner {i} turns by {corner} rad, not a right angle of the rail section"
-                ));
-            }
         }
         Ok(Self {
             rail: *rail,
@@ -604,6 +636,97 @@ fn write_axial_bsn(spec: &AxialSpec<'_>, section: &[SectionPoint]) -> Result<Str
     let wall = extrusion + gap;
     s.push_str(&format!("plane {wall} 0 0 -1 0 0\n"));
     Ok(s)
+}
+
+fn sharp_sheet(rail: &CrashRail, mid: &[Point2; 4]) -> Result<(SheetFold, Pose2), String> {
+    let mut bends = Vec::with_capacity(3);
+    for i in 0..3 {
+        let flange = dist(mid[i], mid[i + 1]);
+        let angle = turn(mid[i], mid[i + 1], mid[(i + 2) % 4]);
+        if !flange.is_finite() || flange <= 0.0 || !angle.is_finite() {
+            return Err("the solved section did not give a finite fold".into());
+        }
+        bends.push(Bend {
+            flange,
+            angle,
+            inner_radius: 0.0,
+        });
+    }
+    let tail = dist(mid[3], mid[0]);
+    let sheet = SheetFold {
+        thickness: rail.wall,
+        k_factor: 0.0,
+        bends,
+        tail,
+    };
+    sheet.check()?;
+    // Four corners of a rectangle, each a left turn near a right angle. A solved
+    // sketch that is not that rectangle is refused rather than folded anyway.
+    for (i, corner) in corner_turns(mid).iter().enumerate() {
+        let off = (corner - std::f64::consts::FRAC_PI_2).abs();
+        if off > 1.0e-6 {
+            return Err(format!(
+                "corner {i} turns by {corner} rad, not a right angle of the rail section"
+            ));
+        }
+    }
+    let along = (mid[1].x - mid[0].x, mid[1].y - mid[0].y);
+    let pose = Pose2 {
+        z: mid[0].x,
+        y: mid[0].y,
+        dir_z: along.0,
+        dir_y: along.1,
+    };
+    Ok((sheet, pose))
+}
+
+fn filleted_sheet(rail: &CrashRail, profile: &TubeProfile) -> Result<(SheetFold, Pose2), String> {
+    let half = 0.5 * rail.wall;
+    let mut mids = Vec::with_capacity(8);
+    for i in 0..4 {
+        let here = &profile.outer_arcs[i];
+        let next = &profile.outer_arcs[(i + 1) % 4];
+        mids.push(toward_center(here.end, here.center, half));
+        mids.push(toward_center(next.start, next.center, half));
+    }
+    // Pairs are (end of this corner, start of the next): the straight between fillets.
+    let mut bends = Vec::with_capacity(4);
+    for i in 0..4 {
+        let a = mids[i * 2];
+        let b = mids[i * 2 + 1];
+        let flange = dist(a, b);
+        if !flange.is_finite() || flange <= 0.0 {
+            return Err("a filleted side did not give a finite straight".into());
+        }
+        bends.push(Bend {
+            flange,
+            angle: std::f64::consts::FRAC_PI_2,
+            inner_radius: rail.fillet - rail.wall,
+        });
+    }
+    let sheet = SheetFold {
+        thickness: rail.wall,
+        k_factor: 0.5,
+        bends,
+        tail: 0.0,
+    };
+    sheet.check()?;
+    let start = mids[0];
+    let next = mids[1];
+    let pose = Pose2 {
+        z: start.x,
+        y: start.y,
+        dir_z: next.x - start.x,
+        dir_y: next.y - start.y,
+    };
+    Ok((sheet, pose))
+}
+
+fn toward_center(point: Point2, center: Point2, distance: f64) -> Point2 {
+    let dx = center.x - point.x;
+    let dy = center.y - point.y;
+    let len = dx.hypot(dy);
+    Point2::new(point.x + dx / len * distance, point.y + dy / len * distance)
 }
 
 fn dist(a: Point2, b: Point2) -> f64 {

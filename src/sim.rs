@@ -559,6 +559,13 @@ impl Sim {
     /// wheels' terms (`vehicle::Car::energy`) for a car. For a body without wheels and without
     /// tilt it equals `settle::total_energy`.
     pub fn total_energy(&self) -> f64 {
+        self.total_energy_and_strain().0
+    }
+
+    /// `total_energy` and the largest unbroken |strain|, from one beam-length walk.
+    /// The energy additions stay in the same order. Strain matches `max_strain_unbroken`:
+    /// a NaN strain makes the result NaN, and `f64::max` is not applied to that NaN.
+    pub fn total_energy_and_strain(&self) -> (f64, f64) {
         let gv = self.gravity_vector();
         let mut e = 0.0;
         for i in 0..self.pos.len() {
@@ -567,15 +574,22 @@ impl Sim {
         }
         // The unbroken beams in index order, read in place (no copy: this runs every substep of
         // a car's settle report).
-        for (b, _) in self
-            .beams
-            .iter()
-            .zip(&self.broken)
-            .filter(|(_, &broken)| !broken)
-        {
+        let mut max_strain = 0.0_f64;
+        let mut strain_nan = false;
+        for (b, &broken) in self.beams.iter().zip(&self.broken) {
+            if broken {
+                continue;
+            }
             let stretch = (self.pos[b.a] - self.pos[b.b]).length() - b.rest;
             e += 0.5 * b.stiffness * stretch * stretch;
+            let s = stretch.abs() / b.rest;
+            if s.is_nan() {
+                strain_nan = true;
+            } else if !strain_nan {
+                max_strain = max_strain.max(s);
+            }
         }
+        let max_strain = if strain_nan { f64::NAN } else { max_strain };
         // Live welds only. An empty list adds nothing, so a body without welds
         // keeps the same energy bits.
         if !self.welds.is_empty() {
@@ -584,7 +598,7 @@ impl Sim {
         if let Some(car) = &self.car {
             e += car.energy(&self.planes, gv);
         }
-        e
+        (e, max_strain)
     }
 
     /// One solver substep of length `h`, including contacts but no material passes.
