@@ -261,6 +261,7 @@ fn m5_body() -> Body {
         planes: Vec::new(),
         welds: Vec::new(),
         cuts: Vec::new(),
+        voronoi: None,
     }
 }
 

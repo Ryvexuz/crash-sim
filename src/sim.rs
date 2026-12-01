@@ -1,7 +1,9 @@
 mod fracture;
 mod unload;
+mod voronoi;
 
 pub use fracture::{Cut, FractureEvent, FractureKind, Weld};
+pub use voronoi::DebrisChunk;
 
 use super::*;
 
@@ -139,6 +141,9 @@ pub(crate) struct DynamicsCheckpoint {
     yield_refused: Vec<usize>,
     car: Option<vehicle::Car>,
     first_contact_s: Option<f64>,
+    /// Opt-in debris, including the Rapier world once a group has shattered.
+    /// `None` on every body that has no `voronoi` line.
+    voronoi: Option<voronoi::State>,
 }
 
 pub struct Sim {
@@ -197,6 +202,10 @@ pub struct Sim {
     /// The per-node extra force of the tilted-gravity and car path of `integrate`, kept between
     /// substeps so the path does not allocate one Vec per substep (like `vehicle::StepScratch`).
     pub(super) extra_scratch: Vec<Vec3>,
+    /// Opt-in Voronoi debris. None unless the file has a `voronoi` line, in which case the
+    /// fracture passes can hand that group to rigid chunks. A body without the line never
+    /// reads it.
+    voronoi: Option<voronoi::State>,
 }
 
 /// The step-limit refusal of every body sim (`Sim::build_from_body`, with and without wheels):
@@ -308,6 +317,7 @@ impl Sim {
             solver,
             step: 0,
             extra_scratch: Vec::new(),
+            voronoi: None,
         }
     }
 
@@ -518,6 +528,7 @@ impl Sim {
             solver,
             step: 0,
             extra_scratch: Vec::new(),
+            voronoi: voronoi::prepare(body)?,
         })
     }
 
@@ -852,6 +863,7 @@ impl Sim {
             yield_refused: self.yield_refused.clone(),
             car: self.car.clone(),
             first_contact_s: self.first_contact_s,
+            voronoi: self.voronoi.clone(),
         }
     }
 
@@ -866,6 +878,7 @@ impl Sim {
         self.yield_refused.clone_from(&saved.yield_refused);
         self.car.clone_from(&saved.car);
         self.first_contact_s = saved.first_contact_s;
+        self.voronoi.clone_from(&saved.voronoi);
     }
 
     /// One complete substep: integrate (including contacts), breaks, yield, then unload.
@@ -891,6 +904,9 @@ impl Sim {
         }
         if !self.cuts.is_empty() {
             fracture::apply_cuts(self, substep, h);
+        }
+        if self.voronoi.is_some() {
+            voronoi::after_passes(self, substep, h);
         }
         if let Some(mask) = broken_when_stepped {
             self.commit_rests(&mask);
@@ -924,6 +940,9 @@ impl Sim {
     /// non-finite or strain is NaN or above the limit.
     pub fn check(&self) -> Result<(), String> {
         if let Some(e) = self.solver.check() {
+            return Err(e);
+        }
+        if let Some(e) = voronoi::failure(self) {
             return Err(e);
         }
         let finite = |v: &Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
