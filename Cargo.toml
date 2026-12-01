@@ -18,6 +18,13 @@ truck-stepio = "0.3.0"
 # ezpz (MIT) is the 2D sketch solver used by Zoo Design Studio. SolveSpace is GPL and
 # OpenCascade is LGPL, so neither is linked. The crate is edition 2024 (Rust 1.85+).
 ezpz = "0.2.29"
+# Agent protocol (docs/AGENT.md). Both crates are MIT OR Apache-2.0.
+# The MCP Rust SDK `rmcp` 3.12 is Apache-2.0 (some earlier files remain MIT;
+# its documentation is CC-BY-4.0). It is not linked: it needs Rust 1.88 and tokio.
+# `crash-sim agent --mcp` speaks MCP with these two crates instead, so the
+# existing `cargo test --locked` job covers it. No GPL or LGPL crate is added.
+serde_json = "1"
+sha2 = "0.10"
 
 [dev-dependencies]
 ruststep = "0.4.0"

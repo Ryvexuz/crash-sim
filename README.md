@@ -15,6 +15,13 @@ cargo run --offline -- --duration 2 --drop-height 3 --no-tilt
 cargo test --offline
 ```
 
+## Agent
+
+`crash-sim agent` is a JSON-RPC 2.0 session on stdin and stdout (one object per line).
+`crash-sim agent --mcp` is the same session as an MCP server. An agent can describe a
+scenario, run it headless, read a CSV back, and compare a pulse with reference data.
+The methods, limits, and the checks this does not replace are in [docs/AGENT.md](docs/AGENT.md).
+
 ## Modes
 
 `src/main.rs` picks the mode from the flags, in this order (the first match wins):
