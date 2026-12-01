@@ -30,6 +30,7 @@ cargo test --offline
 
 - [docs/BENCH.md](docs/BENCH.md): Timing harness (`examples/bench.rs`).
 - [docs/DRIVE_FEEL.md](docs/DRIVE_FEEL.md): Why the car drives "like ice" (measure only).
+- [docs/CAD-FOLD.md](docs/CAD-FOLD.md): Sheet-metal fold of the Stage 8 rail, and its folding load.
 - [docs/FORMAT.md](docs/FORMAT.md): The `.bsn` format, versions 1, 2, 3 and 4.
 - [docs/M5-SOLVER.md](docs/M5-SOLVER.md): m5 design note: which higher-fidelity crash-zone solver.
 - [docs/NET.md](docs/NET.md): Lockstep net messages (n20-25a).

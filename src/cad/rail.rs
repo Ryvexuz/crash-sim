@@ -13,8 +13,9 @@
 //! The crash body is four axial longerons, one on each outer corner, splitting the section
 //! area equally. Each has stiffness `E A / (4 L)` and yield strain `sigma_y / E`, so together
 //! they have axial stiffness `E A / L` and, after yield, a constant force `sigma_y A` (the
-//! squash load). A thin-walled tube's folding load is lower, and this model does not compute
-//! it. The 60 mm side is across the car (z) and the 50 mm side is up (y). The paper writes
+//! squash load). A thin-walled tube's folding load is lower. The fold module computes that
+//! load and a sheet-metal fold of this section. `crash_bsn` stays the squash model. The 60 mm
+//! side is across the car (z) and the 50 mm side is up (y). The paper writes
 //! `60*50*1.8` without saying which side is up.
 
 use super::sketch::{Point2, Sketch};
