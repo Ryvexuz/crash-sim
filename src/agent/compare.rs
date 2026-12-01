@@ -367,30 +367,12 @@ fn align(
             "the pulses are not on the same time base; pass resample_dt to resample both onto the overlap",
         ));
     }
-    let Some(dt) = resample_dt.filter(|dt| dt.is_finite() && *dt > 0.0) else {
+    let Some(dt) = resample_dt else {
         return Err(AgentError::params("resample_dt must be finite and > 0"));
     };
     let start = sim.t0.max(reference.t0);
     let end = series_end(&sim).min(series_end(&reference));
-    let overlaps = start.is_finite() && end.is_finite() && end >= start;
-    if !overlaps {
-        return Err(AgentError::params("the pulses do not overlap in time"));
-    }
-    let mut n = ((end - start) / dt).floor() as usize + 1;
-    while n > 0 && start + (n - 1) as f64 * dt > end + dt * 1e-9 {
-        n -= 1;
-    }
-    if n < reference::MIN_SAMPLES {
-        return Err(AgentError::params(format!(
-            "the overlap holds {n} samples at this step; at least {} are needed",
-            reference::MIN_SAMPLES
-        )));
-    }
-    if n > MAX_PULSE_SAMPLES {
-        return Err(AgentError::params(format!(
-            "resample would produce {n} samples; the limit is {MAX_PULSE_SAMPLES}"
-        )));
-    }
+    let n = overlap_sample_count(start, end, dt)?;
     let sim_pulse = reference::Pulse {
         t0: sim.t0,
         dt: sim.dt,
@@ -421,6 +403,67 @@ fn align(
 
 fn series_end(series: &Series) -> f64 {
     series.t0 + (series.accel.len() - 1) as f64 * series.dt
+}
+
+/// How many samples `resample_at` should take on `[start, end]` at `dt`.
+///
+/// The count is `floor((end - start) / dt) + 1`. A tiny but finite `dt` makes that
+/// quotient infinite. The `as usize` cast of an infinity saturates at `usize::MAX`,
+/// and adding 1 then overflows. The size is judged in floating point, and the only
+/// cast happens after the value is known to fit. A count already over the cap is
+/// refused before the trim loop.
+fn overlap_sample_count(start: f64, end: f64, dt: f64) -> Result<usize, AgentError> {
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err(AgentError::params("resample_dt must be finite and > 0"));
+    }
+    if !start.is_finite() || !end.is_finite() || end < start {
+        return Err(AgentError::params("the pulses do not overlap in time"));
+    }
+    let steps = (end - start) / dt;
+    let cap = MAX_PULSE_SAMPLES as f64;
+    if !steps.is_finite() || steps < 0.0 || steps >= cap {
+        return Err(sample_limit_error(steps));
+    }
+    // `steps` is finite and below the cap, so its floor fits in usize and adding 1 cannot overflow.
+    let base = steps.floor() as usize;
+    let Some(mut n) = base.checked_add(1) else {
+        return Err(sample_limit_error(steps));
+    };
+    if n > MAX_PULSE_SAMPLES {
+        return Err(sample_limit_error(steps));
+    }
+    while n > 0 {
+        let last_t = start + ((n - 1) as f64) * dt;
+        let slack_end = end + dt * 1e-9;
+        let past = last_t.is_finite() && slack_end.is_finite() && last_t > slack_end;
+        if !past {
+            break;
+        }
+        n -= 1;
+    }
+    if n < reference::MIN_SAMPLES {
+        return Err(AgentError::params(format!(
+            "the overlap holds {n} samples at this step; at least {} are needed",
+            reference::MIN_SAMPLES
+        )));
+    }
+    Ok(n)
+}
+
+/// The refusal `1e-18` already produced: a numbered count when that count fits in
+/// `usize`, and the same limit sentence without a cast when the quotient is not a
+/// finite usize (a tiny `dt` makes it infinite).
+fn sample_limit_error(steps: f64) -> AgentError {
+    let fits = steps.is_finite() && steps >= 0.0 && steps < usize::MAX as f64;
+    if fits {
+        let n = (steps.floor() as usize).saturating_add(1);
+        return AgentError::params(format!(
+            "resample would produce {n} samples; the limit is {MAX_PULSE_SAMPLES}"
+        ));
+    }
+    AgentError::params(format!(
+        "resample would produce more than {MAX_PULSE_SAMPLES} samples; the limit is {MAX_PULSE_SAMPLES}"
+    ))
 }
 
 struct Measured {
@@ -666,4 +709,50 @@ fn one(
         gated: margin.is_some(),
         ok,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pulse() -> Series {
+        Series {
+            t0: -0.02,
+            dt: 0.0001,
+            accel: vec![0.0; 3_200],
+        }
+    }
+
+    #[test]
+    fn resample_dt_zero_negative_nan_and_infinite_are_refused() {
+        for dt in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = match align(pulse(), pulse(), Some(dt)) {
+                Err(err) => err,
+                Ok(_) => panic!("dt {dt:?} was accepted"),
+            };
+            assert!(
+                err.message.contains("finite and > 0"),
+                "dt {dt:?}: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_resample_dt_is_the_sample_limit_not_a_panic() {
+        let err = match align(pulse(), pulse(), Some(1e-300)) {
+            Err(err) => err,
+            Ok(_) => panic!("1e-300 was accepted"),
+        };
+        assert!(
+            err.message.contains("resample would produce"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("the limit is 50000"),
+            "{}",
+            err.message
+        );
+    }
 }

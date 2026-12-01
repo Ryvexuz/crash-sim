@@ -520,6 +520,57 @@ fn cli_answers_one_line_and_rejects_a_bad_flag() {
 }
 
 #[test]
+fn resample_dt_refuses_tiny_zero_and_negative_without_stopping() {
+    for (dt, needle) in [
+        ("1e-300", "the limit is 50000"),
+        ("0", "finite and > 0"),
+        ("-1", "finite and > 0"),
+    ] {
+        let message = err_message(
+            "compare_reference",
+            json!({
+                "sim": {"path": "validation/test-a.pulse.csv"},
+                "reference": "validation/test-a.pulse.csv",
+                "resample_dt": serde_json::from_str::<Value>(dt).unwrap()
+            }),
+        );
+        assert!(message.contains(needle), "dt {dt}: {message}");
+    }
+
+    // The reviewer's input: a finite tiny step must be a JSON-RPC error, then the next line still runs.
+    let output = run_agent(
+        &["agent"],
+        concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"compare_reference","params":{"sim":{"path":"validation/test-a.pulse.csv"},"reference":"validation/test-a.pulse.csv","resample_dt":1e-300}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"scenario_describe","params":{"builtin":"cube"}}"#,
+            "\n",
+        ),
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    let first: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["id"], 1);
+    assert!(
+        first["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the limit is 50000"),
+        "{first}"
+    );
+    let second: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(second["id"], 2);
+    assert_eq!(second["result"]["nodes"], 8);
+}
+
+#[test]
 fn cli_skips_a_blank_line_and_rejects_an_overlong_line() {
     let output = run_agent(
         &["agent"],
