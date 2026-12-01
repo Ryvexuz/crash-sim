@@ -29,6 +29,8 @@ cargo test --offline
 ## Docs and examples
 
 - [docs/BENCH.md](docs/BENCH.md): Timing harness (`examples/bench.rs`).
+- [docs/STAGE12.md](docs/STAGE12.md): End-to-end pipeline and the measured performance pass.
+- [IDEAS.md](IDEAS.md): Gaps found while running that pipeline.
 - [docs/DRIVE_FEEL.md](docs/DRIVE_FEEL.md): Why the car drives "like ice" (measure only).
 - [docs/CAD-FOLD.md](docs/CAD-FOLD.md): Sheet-metal fold of the Stage 8 rail, and its folding load.
 - [docs/FORMAT.md](docs/FORMAT.md): The `.bsn` format, versions 1, 2, 3 and 4.
@@ -227,8 +229,10 @@ Agent status, a mesh panel and a phone view are not in this change.
 
 ## Full pipeline
 
-`pipeline::run` extrudes the nose and compiles that skin with `skin::compile`, then
-steps that body and films those nodes. On
+`crash-sim pipeline` and `pipeline::run` extrude the nose and compile that skin with
+`skin::compile`, then step that body in a studio session and film those nodes.
+[docs/STAGE12.md](docs/STAGE12.md) has the command, the phase times, and what the
+performance pass did and did not change. On
 `scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms with 10 substeps,
 extrude 0.05 m: the body grows from 48 nodes to 56. Nose node 48 starts at
 2.153000 m, the edited length, and the step takes it to 2.118293 m. The first

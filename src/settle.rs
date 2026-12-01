@@ -10,7 +10,36 @@
 use crate::collide;
 use crate::input::Script;
 use crate::vec3::Vec3;
-use crate::{max_strain_unbroken, vehicle, Beam, Body, Config, Sim};
+use crate::{vehicle, Beam, Body, Config, Sim};
+
+/// Energy and peak unbroken strain for one settle sample.
+fn substep_measures(sim: &Sim, gravity: f64, is_car: bool) -> (f64, f64) {
+    if is_car {
+        return sim.total_energy_and_strain();
+    }
+    let mut e = 0.0;
+    for i in 0..sim.pos.len() {
+        let v = sim.vel[i];
+        e += 0.5 * sim.mass[i] * (v.x * v.x + v.y * v.y + v.z * v.z)
+            + sim.mass[i] * gravity * sim.pos[i].y;
+    }
+    let mut strain = 0.0_f64;
+    let mut strain_nan = false;
+    for (b, &broken) in sim.beams.iter().zip(&sim.broken) {
+        if broken {
+            continue;
+        }
+        let stretch = (sim.pos[b.a] - sim.pos[b.b]).length() - b.rest;
+        e += 0.5 * b.stiffness * stretch * stretch;
+        let s = stretch.abs() / b.rest;
+        if s.is_nan() {
+            strain_nan = true;
+        } else if !strain_nan {
+            strain = strain.max(s);
+        }
+    }
+    (e, if strain_nan { f64::NAN } else { strain })
+}
 
 /// Total energy in joules: kinetic plus gravitational (potential measured from y = 0) plus
 /// elastic beam energy.
@@ -411,19 +440,10 @@ fn measure_inner(
     };
     let g = cfg.gravity;
     let is_car = car.is_some();
-    let energy = |s: &Sim| {
-        if is_car {
-            s.total_energy()
-        } else if s.broken.contains(&true) {
-            total_energy(&s.pos, &s.vel, &s.live_beams(), &s.mass, g)
-        } else {
-            // No beam has broken: the live beams are all of them, in the same order, so this is
-            // the same sum without copying the beam list every substep.
-            total_energy(&s.pos, &s.vel, &s.beams, &s.mass, g)
-        }
-    };
-
-    let e0 = energy(&sim);
+    // One length per beam covers the energy sum and the strain peak. A car uses
+    // `Sim::total_energy_and_strain`. A body uses `total_energy`'s node sum and the same
+    // beam sum over unbroken beams in index order, which is `max_strain_unbroken` as well.
+    let (e0, mut peak) = substep_measures(&sim, g, is_car);
     if !(e0.is_finite() && e0 > 0.0) {
         return aborted(format!(
             "energy at t = 0 is {e0}, not a positive finite number"
@@ -442,7 +462,6 @@ fn measure_inner(
     let mut min_e_after = if p.by - tol <= 0.0 { e0 } else { f64::INFINITY };
     let mut rise_after = 0.0_f64;
     let mut gain = 0.0_f64;
-    let mut peak = max_strain_unbroken(&sim.beams, &sim.pos, &sim.broken);
     let mut first_speed_fail: Option<(f64, f64)> = None; // (speed, t) of the first substep at or after T
     for i in 1..=total {
         if let Some(script) = car.and_then(|c| c.script.as_ref()) {
@@ -463,13 +482,13 @@ fn measure_inner(
         if speed >= p.speed {
             last_fast = Some(i);
         }
-        let e = energy(&sim);
+        let (e, strain) = substep_measures(&sim, g, is_car);
         if !e.is_finite() {
             return aborted(format!(
                 "unstable at t = {t:.4} s: total energy is not finite"
             ));
         }
-        peak = peak.max(max_strain_unbroken(&sim.beams, &sim.pos, &sim.broken));
+        peak = peak.max(strain);
         // The engine adds energy (docs/STAGE6.md, settle rule 4): the rule is
         // (E - E0 - W) / (E0 + W) <= G, with W the work the drive torque has done so far.
         let w = sim.car.as_ref().map_or(0.0, |c| c.drive_work);
@@ -528,5 +547,43 @@ fn measure_inner(
         final_center_y,
         verdict,
         aborted: false,
+    }
+}
+
+#[cfg(test)]
+mod measure_tests {
+    use super::*;
+
+    #[test]
+    fn one_length_walk_matches_energy_and_strain() {
+        let cfg = Config {
+            duration: 0.05,
+            ..Config::default()
+        };
+        let mut sim = Sim::new(cfg);
+        for _ in 0..5 {
+            sim.advance();
+        }
+        let g = sim.cfg.gravity;
+        let (e, s) = substep_measures(&sim, g, false);
+        let eref = total_energy(&sim.pos, &sim.vel, &sim.beams, &sim.mass, g);
+        assert_eq!(e.to_bits(), eref.to_bits());
+        assert_eq!(
+            s.to_bits(),
+            crate::max_strain_unbroken(&sim.beams, &sim.pos, &sim.broken).to_bits()
+        );
+        sim.broken[3] = true;
+        let (e, s) = substep_measures(&sim, g, false);
+        let live = sim.live_beams();
+        let eref = total_energy(&sim.pos, &sim.vel, &live, &sim.mass, g);
+        assert_eq!(e.to_bits(), eref.to_bits());
+        assert_eq!(
+            s.to_bits(),
+            crate::max_strain_unbroken(&sim.beams, &sim.pos, &sim.broken).to_bits()
+        );
+        sim.pos[1].y = f64::NAN;
+        let (e, s) = substep_measures(&sim, g, false);
+        assert!(e.is_nan());
+        assert!(s.is_nan());
     }
 }

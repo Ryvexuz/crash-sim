@@ -6,6 +6,8 @@ mod gltf;
 mod net_peer;
 #[path = "cli/net_race.rs"]
 mod net_race;
+#[path = "cli/pipeline.rs"]
+mod pipeline_cli;
 #[path = "cli/race.rs"]
 mod race;
 #[path = "cli/tune.rs"]
@@ -131,6 +133,9 @@ fn main() {
     }
     if ai_args.first().map(String::as_str) == Some("gltf") {
         exit(gltf::run_gltf_cli(&ai_args[1..]));
+    }
+    if ai_args.first().map(String::as_str) == Some("pipeline") {
+        exit(pipeline_cli::run_pipeline_cli(&ai_args[1..]));
     }
     if ai_args.iter().any(|a| a == "--shell") {
         exit(crash_sim::shell::run(

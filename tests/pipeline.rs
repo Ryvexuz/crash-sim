@@ -94,7 +94,12 @@ fn accent_pipeline_models_crashes_and_exports() {
         .zip(&report.end_positions)
         .any(|(a, b)| (a.x - b.x).abs() > 1.0e-4);
     assert!(moved, "no node moved in x: max_x {x0} -> {x1}");
-    assert!(report.sim_ms >= 0.0 && report.render_ms >= 0.0 && report.encode_ms > 0.0);
+    assert!(
+        report.model_ms >= 0.0
+            && report.sim_ms >= 0.0
+            && report.render_ms >= 0.0
+            && report.encode_ms > 0.0
+    );
 
     let path = std::env::temp_dir().join(format!("crash-sim-pipeline-{}.mp4", std::process::id()));
     std::fs::write(&path, &report.mp4).unwrap();
