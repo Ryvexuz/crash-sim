@@ -912,6 +912,52 @@ fn wide_index_buffers_use_unsigned_int() {
 }
 
 #[test]
+fn a_huge_duration_is_refused_and_one_frame_past_the_cap_is_too() {
+    let mut huge = Config::default();
+    huge.duration = 1e20;
+    let err = export_sim(Sim::new(huge), false, DEFAULT_BEAM_RADIUS).unwrap_err();
+    assert!(err.contains("too many frames"), "{err}");
+    assert!(err.contains(&MAX_FRAMES.to_string()), "{err}");
+    assert!(!err.contains("overflow"), "{err}");
+
+    // dt 0.01 and duration 20 s is 2000 steps plus the pose at t = 0: 2001 frames.
+    let mut over = Config::default();
+    over.duration = 20.0;
+    over.dt = 0.01;
+    let err = export_sim(Sim::new(over), false, DEFAULT_BEAM_RADIUS).unwrap_err();
+    assert!(
+        err.contains(&format!("too many frames: {} ", MAX_FRAMES + 1)),
+        "{err}"
+    );
+    assert!(err.contains(&format!("at most {MAX_FRAMES}")), "{err}");
+}
+
+#[test]
+fn a_zero_length_beam_is_skipped_and_a_frame_of_only_those_is_refused() {
+    let body = body_text(
+        "bsn 1\nmaterial m stiffness 1 damping 0\nnode 0 0 0 0 mass 1\nnode 1 1 0 0 mass 1\nnode 2 0 1 0 mass 1\nnode 3 0 2 0 mass 1\nbeam 0 1 m\nbeam 2 3 m\n",
+    );
+    let mut replay = Replay::new(0.01).unwrap();
+    replay
+        .push(&[
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ])
+        .unwrap();
+    let exported = export_replay(&replay, &body, false, DEFAULT_BEAM_RADIUS).unwrap();
+    assert_eq!(exported.structure, "beams");
+    assert_eq!(triangle_count(&decode(&exported.frames[0])), 8);
+
+    let mut collapsed = Replay::new(0.01).unwrap();
+    collapsed.push(&[Vec3::ZERO; 4]).unwrap();
+    let err = export_replay(&collapsed, &body, false, DEFAULT_BEAM_RADIUS).unwrap_err();
+    assert!(err.contains("no triangle"), "{err}");
+    assert!(!err.contains("zero length"), "{err}");
+}
+
+#[test]
 fn refusals_name_the_problem() {
     let err = structure_from(&[Vec3::ZERO; 1], &[], false, 0.02).unwrap_err();
     assert!(err.contains("no lattice skin and no beam"), "{err}");
@@ -1023,6 +1069,30 @@ fn the_cli_writes_a_skin_and_refuses_a_bad_flag() {
     assert!(dir.join("frame_000002.gltf").is_file());
     assert!(!dir.join("frame_000003.gltf").exists());
     let _ = std::fs::remove_dir_all(&dir);
+
+    let huge = scratch("huge");
+    let out = Command::new(bin())
+        .arg("gltf")
+        .arg("--out")
+        .arg(&huge)
+        .arg("--duration")
+        .arg("1e20")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "stderr {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("too many frames"), "{err}");
+    assert!(!err.contains("overflow"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(
+        !huge.exists(),
+        "a refused run must not create the directory"
+    );
 
     let missing = Command::new(bin()).arg("gltf").output().unwrap();
     assert_eq!(missing.status.code(), Some(2));

@@ -28,7 +28,7 @@ A run with no `--body` is the starter cube (`Sim::new` after `Config::validate`)
 
 A `--replay` is not stepped. Frame `i` is replay frame `i`, and node `i` is body node `i` in file order. The body's rest positions, not frame 0, choose the connectivity, so a crushed pose keeps the rest triangles.
 
-Stdout is one line, `frames=<n> structure=<name> dt=<seconds>`, and the process exits 0. A bad flag or a refused body exits 2 and writes no file. The directory is created on success. `manifest.txt` and `frame_NNNNNN.gltf` are overwritten. Any other name in the directory is left in place.
+Stdout is one line, `frames=<n> structure=<name> dt=<seconds>`, and the process exits 0. A bad flag, a refused run (including a duration of more than 2000 frames), or a refused body exits 2 and writes no file. The directory is created on success. `manifest.txt` and `frame_NNNNNN.gltf` are overwritten. Any other name in the directory is left in place. A shorter run written into a directory that already holds a longer one therefore leaves the old higher-numbered `frame_NNNNNN.gltf` files on disk. A player has to stop at the `frames` count in `manifest.txt`.
 
 `manifest.txt`:
 
@@ -51,7 +51,7 @@ The same `dt`, frame index, structure name and node count are repeated in `asset
 | `beams` | Anything else, or `--beams` on a skin or a cube. | One 3-sided prism per beam, eight triangles, radius `--radius` (default 0.02 m, must be finite, > 0 and <= 1). |
 | `mesh` | `structure_from_mesh` only. The CLI does not read a `.bsm`. | The mesh's own faces, fanned from the first vertex. |
 
-A lattice vertex that is not on the outer surface (the centre of a 3×3×3 grid) is absent from a `skin` file. A severed beam (`Sim::broken`) is omitted from a `beams` frame and does not change a `skin` or `cube` frame. `rpl 1` has no break list, so a replay draws every beam.
+A lattice vertex that is not on the outer surface (the centre of a 3×3×3 grid) is absent from a `skin` file. A severed beam (`Sim::broken`) is omitted from a `beams` frame, and so is a beam whose two ends are the same point or whose prism collapses when stored as f32. Neither changes a `skin` or `cube` frame. `rpl 1` has no break list, so a replay draws every beam that still has length.
 
 Materials are factors, not a measured paint library:
 
@@ -70,7 +70,7 @@ Positions in the file are the f32 values of the f64 node positions (IEEE cast, l
 - It does not read a `.bsm`, an extruded nose or a sculpt. A body whose rest pose is still a rectangular lattice exports that lattice. A body that is no longer a lattice exports beam prisms (`--beams` forces prisms even for a lattice).
 - It does not follow a broken skin edge. The skin keeps its rest triangles after a beam breaks.
 - It does not write an animation, a skin, a morph or a `.glb`. One frame per file is the subset the current loader draws.
-- It refuses more than 2000 frames (counting t = 0), 100 000 nodes, or 100 000 triangles in the un-broken structure. A frame whose every triangle vanished (every beam broken, or every face degenerate) is refused and no earlier success is returned: the function either returns the whole directory's text or an error. A write that fails halfway can leave a partial directory.
+- It refuses more than 2000 frames (counting t = 0), including a duration whose step count does not fit in an integer (`--duration 1e20` exits 2, it does not panic). It also refuses more than 100 000 nodes, or 100 000 triangles in the un-broken structure. A zero-length beam is skipped. A frame is refused when no triangle remains (every beam broken or collapsed, or every face degenerate), and no earlier success is returned: the function either returns the whole directory's text or an error. A write that fails halfway can leave a partial directory. A successful shorter export does not delete stale higher frame files; the manifest count is the run.
 - It does not shell out to the renderer or to FFmpeg. The existing `encode_mp4` path is the point-sprite replay and is unchanged.
 
 ## Broadsword work still open

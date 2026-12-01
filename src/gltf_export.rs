@@ -179,10 +179,10 @@ pub fn structure_from_mesh(mesh: &Mesh) -> Result<Structure, String> {
 /// `advance`) and encode every pose. On an unstable step nothing is returned.
 pub fn export_sim(mut sim: Sim, force_beams: bool, radius: f64) -> Result<GltfReplay, String> {
     let steps = step_count(&sim.cfg);
-    let frames = steps as usize + 1;
-    if frames > MAX_FRAMES {
-        return Err(format!("too many frames: {frames} (at most {MAX_FRAMES})"));
-    }
+    // `step_count` saturates at `u64::MAX` for a huge duration. The `+ 1` is the pose at
+    // t = 0, and it has to be a checked add: a wrapping add in release would skip this
+    // refusal and then loop `for _ in 0..u64::MAX`.
+    let frames = frame_budget(steps)?;
     let beams = beam_pairs(&sim)?;
     let structure = structure_from(&sim.pos, &beams, force_beams, radius)?;
     let mut positions = Vec::with_capacity(frames);
@@ -202,7 +202,8 @@ pub fn export_sim(mut sim: Sim, force_beams: bool, radius: f64) -> Result<GltfRe
 
 /// Pose `replay` on `body` without stepping. Node `i` of each frame is body node `i` in file
 /// order. The rest pose (the file, not frame 0) decides skin, cube or beams, so a crushed
-/// frame stays on the rest connectivity. `rpl 1` has no break list, so every beam is drawn.
+/// frame stays on the rest connectivity. `rpl 1` has no break list, so every beam that still
+/// has length is drawn. A beam pinched to zero length is skipped.
 pub fn export_replay(
     replay: &Replay,
     body: &Body,
@@ -246,7 +247,8 @@ pub fn frame_gltf(
 }
 
 /// Write `manifest.txt` and `frame_000000.gltf` onward. Creates `dir`. Overwrites those
-/// names and leaves every other file in the directory alone.
+/// names and leaves every other file in the directory alone, including a higher
+/// `frame_NNNNNN.gltf` left by a longer run. A player stops at the manifest's frame count.
 pub fn write_gltf_replay(dir: &Path, replay: &GltfReplay) -> Result<(), String> {
     if dir.exists() && !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
@@ -261,6 +263,23 @@ pub fn write_gltf_replay(dir: &Path, replay: &GltfReplay) -> Result<(), String> 
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Frames in the export, including the pose at t = 0. `steps` is `step_count`. A count that
+/// does not fit, or that is above [`MAX_FRAMES`], is an error and is not stepped.
+fn frame_budget(steps: u64) -> Result<usize, String> {
+    let frames = match steps.checked_add(1) {
+        Some(n) if n <= MAX_FRAMES as u64 => n,
+        Some(n) => {
+            return Err(format!("too many frames: {n} (at most {MAX_FRAMES})"));
+        }
+        None => {
+            return Err(format!(
+                "too many frames: step count does not fit (at most {MAX_FRAMES})"
+            ));
+        }
+    };
+    Ok(frames as usize)
 }
 
 fn assemble(
@@ -548,12 +567,13 @@ fn geometry(
                 }
                 let pa = node_at(positions, a)?;
                 let pb = node_at(positions, b)?;
-                let tris = prism(pa, pb, *radius).map_err(|e| format!("beam {i}: {e}"))?;
-                for tri in tris {
-                    let n = unit_normal(tri[0], tri[1], tri[2])
-                        .ok_or_else(|| format!("beam {i} has a zero-area face"))?;
-                    push_triangle(&mut built, &tri, n)?;
-                }
+                // A severed beam is already skipped. A beam pinched to zero length, or one
+                // whose prism does not survive f32, is skipped the same way: one collapsed
+                // strut must not throw away the beams that still have length.
+                let Ok(tris) = prism(pa, pb, *radius) else {
+                    continue;
+                };
+                append_prism(&mut built, &tris);
             }
             if built.indices.is_empty() {
                 return Err("the frame has no triangle".into());
@@ -561,6 +581,39 @@ fn geometry(
             Ok(vec![built])
         }
     }
+}
+
+/// Eight triangles of one prism. `false` drops the whole prism (a zero-area face, or a
+/// face that collapses when stored as f32) and leaves `built` unchanged.
+fn append_prism(built: &mut BuiltPrim, tris: &[[Vec3; 3]; 8]) -> bool {
+    let mut scratch = BuiltPrim {
+        material: built.material.clone(),
+        positions: Vec::new(),
+        normals: Vec::new(),
+        indices: Vec::new(),
+    };
+    for tri in tris {
+        let Some(n) = unit_normal(tri[0], tri[1], tri[2]) else {
+            return false;
+        };
+        if push_triangle(&mut scratch, tri, n).is_err() {
+            return false;
+        }
+    }
+    let Ok(base) = u32::try_from(built.positions.len()) else {
+        return false;
+    };
+    let mut shifted = Vec::with_capacity(scratch.indices.len());
+    for idx in &scratch.indices {
+        let Some(n) = base.checked_add(*idx) else {
+            return false;
+        };
+        shifted.push(n);
+    }
+    built.positions.append(&mut scratch.positions);
+    built.normals.append(&mut scratch.normals);
+    built.indices.extend(shifted);
+    true
 }
 
 fn push_triangle(built: &mut BuiltPrim, p: &[Vec3; 3], n: Vec3) -> Result<(), String> {
