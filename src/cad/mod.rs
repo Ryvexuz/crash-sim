@@ -6,11 +6,18 @@
 //! `2.5e8 * thickness` so a thicker plate is stiffer and the 0.1 ms step stays stable.
 //!
 //! A crash rail is a constrained 2D section (`sketch`) extruded along its length. Its
-//! longeron stiffness and yield come from the steel and the section (`rail`).
+//! longeron stiffness and yield come from the steel and the section (`rail`). Folding
+//! that section, and the lower folding load of the tube, are opt-in (`fold`).
 
+mod fold;
 mod rail;
 mod sketch;
 
+pub use fold::{
+    half_fold_length, mean_fold_force, Bend, FoldedRail, Pose2, SectionPoint, SheetFold,
+    AJ1984_HALF_FOLD_COEFF, AJ1984_KAPPA, AJ1984_MEAN_COEFF, SYMMETRIC_MODE_MIN_SIDE_RATIO,
+    THIN_WALL_MIN_SIDE_RATIO,
+};
 pub use rail::{CrashRail, TubeProfile, AXIAL_DAMPING_RATIO, DP590_YIELD_PA, STEEL_YOUNG_PA};
 pub use sketch::{Point2, Sketch};
 
