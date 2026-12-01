@@ -373,6 +373,68 @@ seam pole 0.5 0 0 0.5 4 0 radius 0.1 energy 3 through 0.5 2 0 normal 0 0 1\n";
 }
 
 #[test]
+fn a_pole_keeps_its_payment_until_the_crossing_weld_tears() {
+    let text = "bsn 4\nmaterial m stiffness 100 damping 0\n\
+node 0 0 2 -1 mass 1\nnode 1 1 2 -1 mass 1\n\
+node 2 0.5 2 -1 mass 1\nnode 3 0.5 3 -1 mass 1\n\
+node 4 0 2 1 mass 1\nnode 5 1 2 1 mass 1\n\
+node 6 0.5 2 1 mass 1\nnode 7 0.5 3 1 mass 1\n\
+beam 2 6 m\nbeam 3 7 m\n\
+beam 0 1 m\nbeam 0 2 m\nbeam 1 2 m\nbeam 2 3 m\n\
+beam 4 5 m\nbeam 4 6 m\nbeam 5 6 m\nbeam 6 7 m\n\
+weld 2 6 strength 1000000 stiffness 100\n\
+seam pole 0.5 0 0 0.5 4 0 radius 0.1 energy 3 through 0.5 2 0 normal 0 0 1\n";
+    let mut sim = load(&text);
+    for id in [2, 3, 6, 7] {
+        sim.vel[id].z = 2.0;
+    }
+    let momentum_before = total_momentum(&sim);
+    assert_eq!(sim.total_energy().to_bits(), 8.0f64.to_bits());
+    assert_eq!(momentum_before.z.to_bits(), 8.0f64.to_bits());
+    assert_eq!(sim.apply_halves(1, 0.001), 0);
+    assert!(sim.splits.is_empty());
+    assert!(sim.broken[0] && sim.broken[1]);
+    assert!(!sim.welds[0].torn);
+    assert_eq!(sim.total_energy().to_bits(), 2.0f64.to_bits());
+    let after_cut = total_momentum(&sim);
+    assert_eq!(after_cut.z.to_bits(), 4.0f64.to_bits());
+    assert_eq!(
+        (momentum_before.z - after_cut.z).to_bits(),
+        4.0f64.to_bits()
+    );
+    // A second pass still has no half: the weld is live, and the beams stay cut.
+    assert_eq!(sim.apply_halves(2, 0.001), 0);
+    assert!(sim.splits.is_empty());
+    for id in [2, 3, 6, 7] {
+        assert_eq!(sim.vel[id].z.to_bits(), 1.0f64.to_bits());
+    }
+    sim.welds[0].torn = true;
+    assert_eq!(sim.apply_halves(3, 0.001), 1);
+    let event = sim.splits[0].clone();
+    assert_eq!(event.mode, SeamMode::Pole);
+    assert_eq!(event.amount.to_bits(), 6.0f64.to_bits());
+    assert_eq!(event.members, 3);
+    assert_eq!(event.residual.x.to_bits(), 0.0f64.to_bits());
+    assert_eq!(event.residual.y.to_bits(), 0.0f64.to_bits());
+    assert_eq!(event.residual.z.to_bits(), 4.0f64.to_bits());
+    assert_books(&sim, &event);
+    assert_eq!(
+        bits(event.momentum_a_before + event.momentum_b_before),
+        bits(momentum_before)
+    );
+    assert_eq!(
+        bits(event.momentum_a_after + event.momentum_b_after),
+        bits(after_cut)
+    );
+    assert_eq!(sim.total_energy().to_bits(), 2.0f64.to_bits());
+    for id in [2, 3, 6, 7] {
+        assert_eq!(sim.vel[id].z.to_bits(), 1.0f64.to_bits());
+    }
+    assert_eq!(sim.apply_halves(4, 0.001), 0);
+    assert_eq!(sim.splits.len(), 1);
+}
+
+#[test]
 fn a_rolled_body_tears_along_the_beltline_and_an_upright_one_does_not() {
     let text = "bsn 4\nmaterial m stiffness 100 damping 0\n\
 node 0 0 2 0 mass 1\nnode 1 1 2 0 mass 1\n\

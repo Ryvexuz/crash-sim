@@ -46,6 +46,13 @@ pub(super) struct Seam {
     split: bool,
     /// `com_a - com_b` at build. Roll compares the live vector with this one.
     s0: Vec3,
+    /// Energy (J) a pole has already spent on beams it severed while the half
+    /// was not yet reported. It lives on the seam, so a checkpoint restore
+    /// keeps it, and the split carries the sum.
+    pole_spent: f64,
+    /// Momentum the pole has already removed from side A and side B.
+    pole_taken_a: Vec3,
+    pole_taken_b: Vec3,
 }
 
 fn finite(v: Vec3) -> bool {
@@ -113,6 +120,9 @@ pub(super) fn seams_from_body(
             side,
             split: false,
             s0,
+            pole_spent: 0.0,
+            pole_taken_a: Vec3::ZERO,
+            pole_taken_b: Vec3::ZERO,
         });
     }
     Ok(out)
@@ -368,6 +378,12 @@ fn apply_pole(sim: &mut Sim, index: usize, t: f64) -> bool {
     if member_count(sim, &side) == 0 {
         return false;
     }
+    // Earlier cuts stay on the seam. A live weld means this call does not
+    // report a half, and the next call would otherwise see broken beams and
+    // a zero payment.
+    let carried_spent = sim.seams[index].pole_spent;
+    let carried_a = sim.seams[index].pole_taken_a;
+    let carried_b = sim.seams[index].pole_taken_b;
     let before_a = momentum(sim, &side, 0);
     let before_b = momentum(sim, &side, 1);
     let mut spent = 0.0;
@@ -403,10 +419,18 @@ fn apply_pole(sim: &mut Sim, index: usize, t: f64) -> bool {
         sim.broken[i] = true;
         spent += pole.energy;
     }
+    let after_a = momentum(sim, &side, 0);
+    let after_b = momentum(sim, &side, 1);
+    sim.seams[index].pole_spent = carried_spent + spent;
+    sim.seams[index].pole_taken_a = carried_a + (before_a - after_a);
+    sim.seams[index].pole_taken_b = carried_b + (before_b - after_b);
     if !all_failed(sim, &side) {
         return false;
     }
-    push_split(sim, index, &side, t, before_a, before_b, spent);
+    let amount = sim.seams[index].pole_spent;
+    let report_a = after_a + sim.seams[index].pole_taken_a;
+    let report_b = after_b + sim.seams[index].pole_taken_b;
+    push_split(sim, index, &side, t, report_a, report_b, amount);
     true
 }
 
@@ -431,6 +455,65 @@ pub(super) fn apply(sim: &mut Sim, substep: u32, h: f64) -> usize {
         }
     }
     n
+}
+
+#[cfg(test)]
+mod payment {
+    use super::*;
+    use crate::format::parse;
+    use crate::Config;
+
+    fn cfg() -> Config {
+        Config {
+            dt: 0.001,
+            substeps: 1,
+            gravity: 0.0,
+            duration: 1.0,
+            ..Config::default()
+        }
+    }
+
+    /// The payment has to live on the seam: a checkpoint taken after the cut
+    /// and restored after the fields are wiped still reports that payment
+    /// when the weld finally tears.
+    #[test]
+    fn deferred_pole_payment_survives_a_checkpoint() {
+        let text = "bsn 4\nmaterial m stiffness 100 damping 0\n\
+node 0 0 2 -1 mass 1\nnode 1 1 2 -1 mass 1\n\
+node 2 0.5 2 -1 mass 1\nnode 3 0.5 3 -1 mass 1\n\
+node 4 0 2 1 mass 1\nnode 5 1 2 1 mass 1\n\
+node 6 0.5 2 1 mass 1\nnode 7 0.5 3 1 mass 1\n\
+beam 2 6 m\nbeam 3 7 m\n\
+beam 0 1 m\nbeam 0 2 m\nbeam 1 2 m\n\
+beam 4 5 m\nbeam 4 6 m\nbeam 5 6 m\n\
+weld 2 6 strength 1000000 stiffness 100\n\
+seam pole 0.5 0 0 0.5 4 0 radius 0.1 energy 3 through 0.5 2 0 normal 0 0 1\n";
+        let body = parse(text).unwrap();
+        let mut sim = Sim::from_body(cfg(), &body).unwrap();
+        for id in [2, 3, 6, 7] {
+            sim.vel[id].z = 2.0;
+        }
+        assert_eq!(sim.apply_halves(1, 0.001), 0);
+        assert!(sim.splits.is_empty());
+        assert_eq!(sim.seams[0].pole_spent.to_bits(), 6.0f64.to_bits());
+        assert_eq!(sim.seams[0].pole_taken_a.z.to_bits(), 2.0f64.to_bits());
+        assert_eq!(sim.seams[0].pole_taken_b.z.to_bits(), 2.0f64.to_bits());
+        let saved = sim.dynamics_checkpoint();
+        sim.seams[0].pole_spent = 0.0;
+        sim.seams[0].pole_taken_a = Vec3::ZERO;
+        sim.seams[0].pole_taken_b = Vec3::ZERO;
+        sim.restore_dynamics(&saved);
+        assert_eq!(sim.seams[0].pole_spent.to_bits(), 6.0f64.to_bits());
+        assert_eq!(sim.seams[0].pole_taken_a.z.to_bits(), 2.0f64.to_bits());
+        assert_eq!(sim.seams[0].pole_taken_b.z.to_bits(), 2.0f64.to_bits());
+        sim.welds[0].torn = true;
+        assert_eq!(sim.apply_halves(2, 0.001), 1);
+        let event = &sim.splits[0];
+        assert_eq!(event.amount.to_bits(), 6.0f64.to_bits());
+        assert_eq!(event.residual.z.to_bits(), 4.0f64.to_bits());
+        assert_eq!(event.residual.x.to_bits(), 0.0f64.to_bits());
+        assert_eq!(event.residual.y.to_bits(), 0.0f64.to_bits());
+    }
 }
 
 pub fn split_events_text(events: &[SplitEvent]) -> String {
