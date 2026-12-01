@@ -217,6 +217,30 @@ fn a_contradictory_sketch_is_refused() {
     assert!(err.contains("not met") || err.contains("failed"), "{err}");
     assert!(Sketch::new().distance(0, 1, 0.0).is_err());
     assert!(Sketch::new().fix(3, Point2::new(0.0, 0.0)).is_err());
+    assert!(Sketch::new().arc_angle(0, 1, 2, 0.0).is_err());
+}
+
+#[test]
+fn an_arc_radius_and_a_quarter_turn_solve() {
+    let mut s = Sketch::new();
+    let center = s.point(Point2::new(0.001, -0.002));
+    let start = s.point(Point2::new(0.018, 0.003));
+    let end = s.point(Point2::new(0.002, 0.019));
+    s.fix(center, Point2::new(0.0, 0.0)).unwrap();
+    s.fix_y(start, 0.0).unwrap();
+    s.arc_radius(center, start, end, 0.02).unwrap();
+    s.arc_angle(center, start, end, std::f64::consts::FRAC_PI_2)
+        .unwrap();
+    let pts = s.solve().expect("quarter circle");
+    assert!(near(pts[start].x.hypot(pts[start].y), 0.02, 1.0e-9));
+    assert!(near(pts[end].x.hypot(pts[end].y), 0.02, 1.0e-9));
+    assert!(near(pts[start].y, 0.0, 1.0e-9), "start {:?}", pts[start]);
+    // Counter-clockwise from the positive x axis through a quarter turn lands on +y.
+    assert!(
+        pts[start].x > 0.0 && near(pts[end].x, 0.0, 1.0e-8) && pts[end].y > 0.0,
+        "end {:?}",
+        pts[end]
+    );
 }
 
 /// Hand section of the 60 × 50 × 1.8 mm tube, worked in millimetres.
@@ -244,7 +268,10 @@ fn the_rail_section_matches_the_hand_calculation() {
     assert!(near(area, 383.04e-6, 1.0e-12), "area {area}");
     assert!(near(i_width, 1.554824832e-7, 1.0e-15), "I width {i_width}");
 
-    let rail = CrashRail::front_rail();
+    let rail = CrashRail {
+        fillet: 0.0,
+        ..CrashRail::front_rail()
+    };
     assert!(near(rail.area(), area, 1.0e-12), "{}", rail.area());
     // The same area written as the four walls, corners counted once: 2 t (B + H - 2 t).
     let walls = 2.0 * 0.0018 * (0.060 + 0.050 - 2.0 * 0.0018);
@@ -300,29 +327,99 @@ fn the_rail_section_matches_the_hand_calculation() {
     assert!(thicker.axial_stiffness() > rail.axial_stiffness());
 }
 
+/// Fillet 5 mm on the 60 × 50 × 1.8 mm tube.
+///
+/// Outer rounded area 60×50 - (4-π)×5².
+/// Inner sides 56.4 mm and 46.4 mm, inner radius 5-1.8 = 3.2 mm.
+/// Wall area is the difference. The sharp area, 383.04 mm², is larger.
+fn filleted_hand_area_m2() -> f64 {
+    let outer = 60.0 * 50.0 - (4.0 - std::f64::consts::PI) * 25.0;
+    let inner = 56.4 * 46.4 - (4.0 - std::f64::consts::PI) * 3.2 * 3.2;
+    (outer - inner) * 1.0e-6
+}
+
+#[test]
+fn the_filleted_front_rail_is_the_default_section() {
+    let rail = CrashRail::front_rail();
+    assert!(near(rail.fillet, 0.005, 0.0));
+    let sharp = CrashRail {
+        fillet: 0.0,
+        ..rail
+    };
+    let area = filleted_hand_area_m2();
+    // 370.370 mm², from the millimetre arithmetic above.
+    assert!(
+        near(area, 370.3699075669853e-6, 1.0e-15),
+        "hand area {area}"
+    );
+    assert!(near(rail.area(), area, 1.0e-12), "{}", rail.area());
+    assert!(rail.area() < sharp.area());
+    assert!(rail.second_moment_about_width() < sharp.second_moment_about_width());
+    assert!(rail.second_moment_about_height() < sharp.second_moment_about_height());
+    assert!(near(
+        rail.second_moment_about_width(),
+        1.4766992191245928e-7,
+        1.0e-16
+    ));
+    assert!(near(
+        rail.second_moment_about_height(),
+        1.950180311150309e-7,
+        1.0e-16
+    ));
+    let squash = 365.0e6 * area;
+    assert!(
+        near(rail.squash_force(), squash, 1.0e-4),
+        "{}",
+        rail.squash_force()
+    );
+    // Changing the fillet, one driving dimension, rebuilds the section.
+    let larger = CrashRail {
+        fillet: 0.008,
+        ..rail
+    };
+    assert!(larger.area() < rail.area());
+    let wider = CrashRail {
+        outer_width: 0.080,
+        ..rail
+    };
+    let (_, _, dz) = extent(&mesh_of(&wider.solid().expect("wider rail"), 1.0e-4));
+    assert!(near(dz, 0.080, 1.0e-4), "width {dz}");
+    assert!(wider.area() > rail.area());
+    let profile = rail.profile().expect("filleted profile");
+    assert!(near(profile.outer_arcs[0].radius, 0.005, 1.0e-12));
+    assert!(near(profile.inner_arcs[0].radius, 0.0032, 1.0e-12));
+    // Bottom tangent of the bottom-left fillet sits on the bottom face, one radius in.
+    assert!(near(profile.outer_arcs[0].end.x, 0.005, 1.0e-9));
+    assert!(near(profile.outer_arcs[0].end.y, 0.0, 1.0e-9));
+    // The radius meets that wall at a right angle.
+    let radius_y = profile.outer_arcs[0].center.y - profile.outer_arcs[0].end.y;
+    assert!(near(radius_y, 0.005, 1.0e-9), "radius {radius_y}");
+    assert!(near(
+        profile.outer_arcs[0].center.x,
+        profile.outer_arcs[0].end.x,
+        1.0e-9
+    ));
+}
+
 #[test]
 fn the_extruded_rail_is_the_solved_sketch() {
     let rail = CrashRail::front_rail();
     let profile = rail.profile().expect("profile");
+    // The metal corner is the fillet midpoint, inset from the sharp corner.
+    let inset = 0.005 * (1.0 - 1.0 / 2.0_f64.sqrt());
     assert!(
-        near(profile.outer[1].x, 0.060, 1.0e-9),
+        near(profile.outer[0].x, inset, 1.0e-9) && near(profile.outer[0].y, inset, 1.0e-9),
         "{:?}",
-        profile.outer[1]
+        profile.outer[0]
     );
-    assert!(near(profile.outer[1].y, 0.0, 1.0e-9));
-    assert!(near(profile.outer[2].x, 0.060, 1.0e-9) && near(profile.outer[2].y, 0.050, 1.0e-9));
-    assert!(near(profile.outer[3].x, 0.0, 1.0e-9) && near(profile.outer[3].y, 0.050, 1.0e-9));
-    assert!(
-        near(profile.inner[0].x, 0.0018, 1.0e-9),
-        "{:?}",
-        profile.inner[0]
-    );
-    assert!(near(profile.inner[0].y, 0.0018, 1.0e-9));
-    assert!(near(profile.inner[2].x, 0.060 - 0.0018, 1.0e-9));
-    assert!(near(profile.inner[2].y, 0.050 - 0.0018, 1.0e-9));
+    assert!(near(profile.outer_arcs[1].end.x, 0.060, 1.0e-9));
+    assert!(near(profile.outer_arcs[2].end.y, 0.050, 1.0e-9));
+    assert!(near(profile.outer_arcs[0].start.x, 0.0, 1.0e-9));
 
     let solid = rail.solid().expect("solid");
-    let mesh = mesh_of(&solid, 1.0e-4);
+    // The fillet is a quarter circle. A coarser mesh trims it; 0.02 mm keeps the
+    // volume with the section rather than with the sharp-corner tube.
+    let mesh = mesh_of(&solid, 2.0e-5);
     let (dx, dy, dz) = extent(&mesh);
     assert!(near(dx, 0.300, 1.0e-6), "length {dx}");
     assert!(near(dy, 0.050, 1.0e-6), "height {dy}");
@@ -331,10 +428,19 @@ fn the_extruded_rail_is_the_solved_sketch() {
     assert!(near(min.y, 0.050, 1.0e-6), "clearance {}", min.y);
     let vol = mesh.volume();
     let expect = rail.area() * rail.length;
+    let sharp = CrashRail {
+        fillet: 0.0,
+        ..rail
+    };
+    let sharp_vol = sharp.area() * sharp.length;
     let solid_box = 0.060 * 0.050 * 0.300;
     assert!(
-        (vol - expect).abs() / expect < 1.0e-4,
+        (vol - expect).abs() / expect < 5.0e-4,
         "tube volume {vol}, section {expect}, solid box {solid_box}"
+    );
+    assert!(
+        (vol - expect).abs() < (vol - sharp_vol).abs(),
+        "volume {vol} is closer to the sharp tube {sharp_vol} than to the fillet {expect}"
     );
     assert!(
         (vol - solid_box).abs() / solid_box > 0.5,
@@ -344,6 +450,13 @@ fn the_extruded_rail_is_the_solved_sketch() {
     let step = step_text(&solid, "front-rail.step");
     assert!(step.contains("MANIFOLD_SOLID_BREP"));
     ruststep::parser::parse(&step).expect("rail STEP");
+
+    let bytes = stl_bytes(&solid, 1.0e-4);
+    let read_back = stl::read(Cursor::new(&bytes), StlType::Binary).expect("rail stl");
+    let (sx, sy, sz) = extent(&read_back);
+    assert!(near(sx, 0.300, 1.0e-3), "stl length {sx}");
+    assert!(near(sy, 0.050, 1.0e-3), "stl height {sy}");
+    assert!(near(sz, 0.060, 1.0e-3), "stl width {sz}");
 }
 
 #[test]
@@ -358,7 +471,7 @@ fn the_rail_crash_beams_use_the_section_not_a_constant() {
     assert!(near(mat.stiffness, rail.longeron_stiffness(), 1.0e-6));
     assert!(near(mat.damping, rail.longeron_damping(), 1.0e-6));
     assert_eq!(mat.yield_strain, Some(rail.yield_strain()));
-    let (area, _, _) = hand_section();
+    let area = rail.area();
     let k_hand = 210.0e9 * area / 0.300;
     assert!(
         near(4.0 * mat.stiffness, k_hand, 1.0e-4),

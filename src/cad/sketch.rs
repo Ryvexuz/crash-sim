@@ -3,7 +3,8 @@
 //! a positive length. `horizontal_distance` and `vertical_distance` name which way, and
 //! `parallel_distance` puts the second segment to the left of the first.
 
-use ezpz::datatypes::inputs::{DatumLineSegment, DatumPoint};
+use ezpz::datatypes::inputs::{DatumCircularArc, DatumLineSegment, DatumPoint};
+use ezpz::datatypes::Angle;
 use ezpz::{solve, Config, Constraint, ConstraintRequest, IdGenerator};
 
 /// A point in the sketch plane, metres.
@@ -130,6 +131,43 @@ impl Sketch {
         Ok(())
     }
 
+    /// `start` and `end` lie on the circle about `center` with this radius.
+    /// The arc runs counter-clockwise from `start` to `end`.
+    pub fn arc_radius(
+        &mut self,
+        center: usize,
+        start: usize,
+        end: usize,
+        radius: f64,
+    ) -> Result<(), String> {
+        let radius = positive_distance(radius)?;
+        self.req(Constraint::ArcRadius(
+            self.arc_datum(center, start, end)?,
+            radius,
+        ));
+        Ok(())
+    }
+
+    /// The radii from `center` to `start` and to `end` meet at this angle, in radians.
+    /// Zero, or an angle at or past a half turn, is refused: the fillet solver uses a
+    /// quarter turn, and a straight or reflex angle is not that arc.
+    pub fn arc_angle(
+        &mut self,
+        center: usize,
+        start: usize,
+        end: usize,
+        radians: f64,
+    ) -> Result<(), String> {
+        if !radians.is_finite() || radians == 0.0 || radians.abs() >= std::f64::consts::PI {
+            return Err("an arc angle must be finite, not zero, and inside (-pi, pi)".into());
+        }
+        self.req(Constraint::ArcAngle(
+            self.arc_datum(center, start, end)?,
+            Angle::from_radians(radians),
+        ));
+        Ok(())
+    }
+
     pub fn solve(&self) -> Result<Vec<Point2>, String> {
         let cfg = Config::default()
             .with_max_iterations(200)
@@ -161,6 +199,19 @@ impl Sketch {
 
     fn line(&self, a: usize, b: usize) -> Result<DatumLineSegment, String> {
         Ok(DatumLineSegment::new(self.datum(a)?, self.datum(b)?))
+    }
+
+    fn arc_datum(
+        &self,
+        center: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<DatumCircularArc, String> {
+        Ok(DatumCircularArc {
+            center: self.datum(center)?,
+            start: self.datum(start)?,
+            end: self.datum(end)?,
+        })
     }
 
     fn req(&mut self, c: Constraint) {
