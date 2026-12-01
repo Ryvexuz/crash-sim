@@ -36,7 +36,7 @@ cargo test --offline
 - [docs/PERF_HOTSPOTS.md](docs/PERF_HOTSPOTS.md): Performance hot spots: the 3.6 run.
 - [docs/PHYSICS.md](docs/PHYSICS.md): Crash sim physics.
 - [docs/SHELL.md](docs/SHELL.md): The shell protocol (n20-26a).
-- [docs/STAGE5.md](docs/STAGE5.md): Stage 5 mesh: skin coupling, face paint, and the track and sculpt follow-ups.
+- [docs/STAGE5.md](docs/STAGE5.md): Stage 5 mesh: skin coupling, face paint, sculpt strokes, and a procedural track ribbon.
 - [docs/STAGE6-M4-M5.md](docs/STAGE6-M4-M5.md): Stage 6 done checks: milestones 4 and 5.
 - [docs/STAGE6.md](docs/STAGE6.md): Stage 6 done checks: milestones 1 to 3.
 - [docs/STAGE7.md](docs/STAGE7.md): Stage 7 done checks: milestones 1 to 3; milestones 4 and 5 point to their own tasks.

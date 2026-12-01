@@ -65,42 +65,80 @@ The line rules match `.bsn`: one record a line, one space between tokens, `\n` o
 final newline, blank lines and `#` comments ignored. `parse_mesh` refuses a bad version
 by naming `bsm 1` and `bsm 2`.
 
-## Follow-up: sculpting
+## Sculpting
 
-Not implemented. A sculpt stroke would be one undo step on the same editor, then the
-same `compile` / `pose` pair.
+`sculpt::apply` is one undo step on the same editor (`Editor::displace`), then the
+same `compile` / `pose` pair. Nothing calls it unless the program does. Select, move,
+extrude, paint, the solver and the lap timer are unchanged.
 
-- A radius brush moves vertices inside a sphere along the average outward normal, or
-  along a stroke tangent. Falloff is a smooth curve of distance over radius, zero on
-  the boundary, so the rest of the skin does not move.
-- A smooth brush moves each vertex in the radius toward the average of its neighbours,
-  once per stroke, and does not change face winding.
-- A mirror about z = 0, the car's existing mirror plane, applies the same displacement
-  to the reflected vertex. A vertex on the plane moves only in x and y.
-- The stroke refuses a non-finite radius, a zero radius, or a displacement that would
-  collapse an edge to zero length. `compile` already refuses a zero-length edge.
-- Symmetry and the brush do not retessellate. Splitting a face, and a remesh when
-  triangles get too long, are a later step so the beam count stays predictable.
+- A radius brush moves vertices inside a sphere. [`sculpt::falloff`] is a Hermite
+  smoothstep of `1 - dist/radius`: 1 at the centre, 0 at and beyond the radius, flat
+  at both ends. Vertices outside the sphere do not move.
+- [`sculpt::Brush::Inflate`] moves along the average of the outward unit normals of
+  the faces that use the vertex. [`sculpt::Brush::Stroke`] moves along one tangent,
+  the same vector for every vertex, and its length is the strength at the centre.
+- [`sculpt::Brush::Smooth`] moves each vertex toward the average of its neighbours
+  on the face edges. Every vertex is computed from the positions before the stroke,
+  once. Face index loops are not reordered. A large stroke can still fold a face
+  geometrically. This slice does not split faces or remesh, so the beam count stays
+  the one `compile` already builds from the edges.
+- [`sculpt::Stroke::mirror_z`] copies a displacement from a vertex at z > 0 onto the
+  vertex whose position is exactly `(x, y, -z)`, and flips the z component. The
+  negative side is not brushed on its own. A vertex on z = 0 moves only in x and y.
+  Pairing compares `f64` bits. A brushed vertex with no partner is refused, and so
+  are two vertices at the same position. This is not a tolerance weld.
+- The stroke refuses a non-finite centre, a radius that is not finite and > 0, a
+  zero inflate or tangent, a smooth amount outside (0, 1], a brush that hits nothing,
+  and a displacement that would make a face edge's length not finite or not > 0.
+  `compile` uses that same length test. A refusal does not push undo and does not
+  clear redo.
 
-## Follow-up: a procedural track
+What this is not: an interactive sculpt, dynamic topology, multiresolution, or a
+5-million-polygon brush. Those need the brush engine and the mesh kernel, which are
+not in this repo. There is no viewport stroke and no CLI flag.
 
-Not implemented. The lap authority stays the `.track` centreline (`docs/FORMAT.md`).
-The mesh would be the surface a car can hit, generated from that centreline rather than
-drawn by hand.
+## Procedural track
 
-- Input: the centreline, the width (including a point's own width), a banking angle
-  per point, and a curb and wall height. Banking and heights are new numbers; the
-  existing `.track` grammar does not gain them until a version bump of its own.
-- The generator builds a ribbon of quads along the centreline, wider than the driving
-  line by the curb, and a wall strip on each side. Faces are tagged with `bsm 2`
-  materials: `asphalt`, `curb`, `grass`, `barrier`. Those names are paint. A barrier
-  face can also be compiled into a collider plane, or into nodes and beams, by the
-  same `skin::compile` a car skin uses. The plane's point and normal come from the
-  face; the solver contact rule is the one the cars already hit.
-- The centreline, start index, checkpoints and grid distance are copied through
-  unchanged, so a generated oval still times a lap the way `scenarios/tracks/oval.track`
-  does. The mesh is not consulted by the lap timer.
-- The generator refuses a self-intersecting ribbon, which the `.track` parser already
-  refuses for the centreline, and a banking angle that puts the driving line through
-  the wall.
-- Nothing here changes the Stage 7 games. They keep loading `.track` files.
+`track_mesh::generate` builds a mesh from a [`track::Track`]. The lap authority stays
+the `.track` centreline (`docs/FORMAT.md`). The games keep loading `.track` files.
+Banking, curb width, grass width and wall height are arguments of [`track_mesh::Ribbon`].
+They are not new file keys, and `.track` stays version 1.
+
+- The centreline, each point's width (including a point's own width), the start
+  index, the checkpoints and the grid distance are copied onto the result. A generated
+  oval still answers one gate crossing the way `scenarios/tracks/oval.track` does.
+  The mesh is not read by the lap timer.
+- Stations use `Track::tangent`, the same tangent as the lap gate. A sharp corner's
+  cross-section follows that diagonal. It is not a mitered constant-width offset.
+- The asphalt ribbon is as wide as the driving line. Outside it, on each side, is a
+  curb strip, a grass strip and a barrier. Positive banking raises the right edge.
+  Right is `(-tz, tx)`: with a tangent of +x, right is +z. The barrier is extruded
+  from the outer grass edge along the road's upward normal, not along world up.
+- Faces are `bsm 2` paint, in first-use order `asphalt`, `curb`, `grass`, `barrier`.
+  The colours are chosen (0.15 0.15 0.16, 0.9 0.2 0.15, 0.25 0.5 0.2, 0.8 0.8 0.82),
+  not measured. Paint is not mass. `skin::compile` can turn the same mesh into nodes
+  and beams. Each barrier face also becomes an infinite `collide::Plane` whose normal
+  points into free space, toward the driving line. That is the plane the cars already
+  hit. The plane does not stop at the ends of the segment. Curb and grass are paint
+  only. They are not colliders.
+- The generator refuses a ribbon whose outer or asphalt edges meet themselves or
+  each other, and a zero-length edge of those polylines. A notch whose two prongs
+  stand closer than the two barrier edges is one such case. A sampled circle wider
+  than its radius does not make those polylines cross: the inner edge is a smaller
+  loop, and the driving line is on the wall side of it, which the next check
+  refuses. Banking outside (−π/2, π/2) is refused because it would flip the
+  cross-section onto the wrong side of the wall. A barrier whose Newell plane
+  leaves the driving line (either end of the segment, or the midpoint) within
+  1e-8 m of the wall or on the wall side is refused. A uniform bank inside the
+  range keeps that distance, because the wall is offset along the same
+  cross-section it is extruded on. A twist between two stations can still lean a
+  wall over the line, and that is refused. At most 12_500 centreline points,
+  which is 100_000 vertices, the mesh parser's cap.
+
+What this is not: the surface the car drives on. The race still uses the flat
+centreline and the ground plane at y = 0. It is not a node graph, and it does not
+save a reusable asset with exposed parameters. A `.track` version that stores
+banking, and a vehicle that rides the ribbon, are not in this change. The Broadsword
+node-graph and sculpt-brush milestones (capability nodes 1.7, 2.2, 3.6 and 3.7) are
+still open there. This crate does not run a crash pulse from either feature, so the
+Accent 7504 and Rio 7751 results are not an input to it.
