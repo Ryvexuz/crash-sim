@@ -4,6 +4,7 @@
 //! the same nodes and beams with Rapier's soft-body solver (Parry contact, Coulomb friction,
 //! plastic edge rest lengths).
 
+pub mod agent;
 pub mod ai;
 pub mod ai_params;
 pub mod analysis;

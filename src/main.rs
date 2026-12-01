@@ -126,6 +126,9 @@ impl PulseFlags {
 
 fn main() {
     let ai_args: Vec<String> = std::env::args().skip(1).collect();
+    if ai_args.first().map(String::as_str) == Some("agent") {
+        exit(crash_sim::agent::run_cli(&ai_args[1..]));
+    }
     if ai_args.first().map(String::as_str) == Some("tune") {
         exit(tune::run_tune_cli(&ai_args[1..]));
     }
