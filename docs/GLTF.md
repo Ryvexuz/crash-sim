@@ -1,0 +1,80 @@
+# glTF frames for Broadsword graphics v2
+
+`crash-sim gltf` writes the deformed body as glTF 2.0 so Broadsword's graphics v2 loader can shade it. The two crates share a file and nothing else. This crate does not link the renderer, and the renderer does not link this crate.
+
+Graphics v2 lives on Broadsword branch `render-master` at merge `78fd6a3` (PR #1, "Graphics v2: metallic-roughness PBR, glTF, and soft shadows"). On that branch the crate root is the renderer (`src/gltf_load.rs`, `docs/API.md`). `ROADMAP.md` on Broadsword `main` still says graphics v2 is unmerged on `cursor/graphics-v2-pbr-785a` and that the crash-sim viewport draws CSV lines. That row is stale.
+
+`load_gltf` from that merge accepted a cube frame, a `box.bsn` skin and a `--beams` frame written by this exporter, and `render_pbr` shaded a non-empty picture of each. That check is not in Broadsword's tests. The loader's rules, which the writer follows:
+
+- asset version `2.0`, one default scene, one node, one mesh
+- primitive mode `4` (`TRIANGLES`)
+- `POSITION` and `NORMAL` as float `VEC3`, indices as unsigned short (`5123`) or unsigned int (`5125`), little-endian
+- one buffer, embedded as a `data:application/octet-stream;base64,` URI, so the file does not ask the loader to open a neighbour on disk
+- metallic-roughness `baseColorFactor` (linear), `metallicFactor`, `roughnessFactor`, `alphaMode` `OPAQUE`, `doubleSided` false
+- the node has no translation, rotation or scale, so the mesh positions are world metres, y up, the same axes as the sim
+
+`load_gltf` ignores animations, skins, morph targets and punctual lights. A single animated glTF would show the bind pose. This export therefore writes one static file per output step.
+
+## Command
+
+```
+crash-sim gltf --out <dir> --duration <s> [--body <file.bsn>] [--dt <s>] [--substeps <n>] [--gravity <m/s^2>] [--drop-height <m>] [--no-tilt] [--beams] [--radius <m>]
+crash-sim gltf --out <dir> --replay <file.rpl> --body <file.bsn> [--beams] [--radius <m>]
+```
+
+`--duration` is required for a run, so a 5 s default does not dump hundreds of files by surprise. `--dt` defaults to 0.01, `--substeps` to 10 and `--gravity` to 9.81, the CSV defaults. `--drop-height` and `--no-tilt` are the starter cube's flags and are refused together with `--body`.
+
+A run with no `--body` is the starter cube (`Sim::new` after `Config::validate`). A body with no wheels uses `Sim::from_body`. A body with wheels uses `Sim::from_car`, so the chassis feels the suspension, and the file still contains only the chassis. There is no `--solver` flag: the run is symplectic Euler, the CSV default. `export_sim` will encode whatever `Sim` it is given, including one built with another solver.
+
+A `--replay` is not stepped. Frame `i` is replay frame `i`, and node `i` is body node `i` in file order. The body's rest positions, not frame 0, choose the connectivity, so a crushed pose keeps the rest triangles.
+
+Stdout is one line, `frames=<n> structure=<name> dt=<seconds>`, and the process exits 0. A bad flag or a refused body exits 2 and writes no file. The directory is created on success. `manifest.txt` and `frame_NNNNNN.gltf` are overwritten. Any other name in the directory is left in place.
+
+`manifest.txt`:
+
+```
+gltf-replay 1
+dt <seconds>
+frames <n>
+nodes <n>
+structure skin|cube|beams|mesh
+```
+
+The same `dt`, frame index, structure name and node count are repeated in `asset.extras` of each file. `asset.generator` is `crash-sim gltf-replay 1`.
+
+## What the triangles are
+
+| `structure` | When | Triangles |
+| --- | --- | --- |
+| `skin` | The rest positions are an axis-aligned rectangular lattice (`mesh::skin_from_lattice`). `box.bsn`, `car_basic.bsn` and the untilted cube. | Outer quads, each split on the first diagonal. Counter-clockwise from the outside. |
+| `cube` | Eight nodes, not a lattice, whose beams include the twelve edges of the bit-numbered cube (node `i`: x = bit 0, y = bit 1, z = bit 2). The tilted starter cube and `cube.bsn`. | The six faces, two triangles each. The face and body diagonals are beams in the sim and are not drawn. |
+| `beams` | Anything else, or `--beams` on a skin or a cube. | One 3-sided prism per beam, eight triangles, radius `--radius` (default 0.02 m, must be finite, > 0 and <= 1). |
+| `mesh` | `structure_from_mesh` only. The CLI does not read a `.bsm`. | The mesh's own faces, fanned from the first vertex. |
+
+A lattice vertex that is not on the outer surface (the centre of a 3×3×3 grid) is absent from a `skin` file. A severed beam (`Sim::broken`) is omitted from a `beams` frame and does not change a `skin` or `cube` frame. `rpl 1` has no break list, so a replay draws every beam.
+
+Materials are factors, not a measured paint library:
+
+- skin, cube and an unpainted mesh face: name `default`, linear base colour 0.75 grey, metallic 0, roughness 0.5
+- a painted face passed to `structure_from_mesh`: the face's linear RGB, metallic 0, roughness 0.5, the face's material name
+- a beam: name `beam`, linear base colour (0.55, 0.56, 0.58), metallic 1, roughness 0.35
+
+Those roughness and metal numbers are chosen so a dielectric skin and a metal strut are different materials. They are not a measurement of paint, steel, glass or rubber. Glass and rubber are not assigned.
+
+Positions in the file are the f32 values of the f64 node positions (IEEE cast, little-endian in the buffer). A value that is not finite, or that does not fit in f32, is refused.
+
+## What this does not do
+
+- It does not change a solver step. `export_sim` calls `advance` and `check` and then reads `pos` and `broken`. Accent 7504 and Rio 7751 are not opened, and Rio is not a tuning input.
+- It does not draw wheels, the ground, a track, a camera or a light. A car file's wheels are simulated by `Sim::from_car` and left out of the mesh. The loader has no punctual-light pass that this file could drive; the picture's light, sky, exposure and camera are chosen by whoever calls `render_pbr`.
+- It does not read a `.bsm`, an extruded nose or a sculpt. A body whose rest pose is still a rectangular lattice exports that lattice. A body that is no longer a lattice exports beam prisms (`--beams` forces prisms even for a lattice).
+- It does not follow a broken skin edge. The skin keeps its rest triangles after a beam breaks.
+- It does not write an animation, a skin, a morph or a `.glb`. One frame per file is the subset the current loader draws.
+- It refuses more than 2000 frames (counting t = 0), 100 000 nodes, or 100 000 triangles in the un-broken structure. A frame whose every triangle vanished (every beam broken, or every face degenerate) is refused and no earlier success is returned: the function either returns the whole directory's text or an error. A write that fails halfway can leave a partial directory.
+- It does not shell out to the renderer or to FFmpeg. The existing `encode_mp4` path is the point-sprite replay and is unchanged.
+
+## Broadsword work still open
+
+This repo cannot call `load_gltf` or `render_pbr`; those functions are in the other repo. A player there would read `manifest.txt`, call `load_gltf` on each `frame_NNNNNN.gltf`, and pass the primitives to `render_pbr` (the camera, `PbrLight`, `ImageLight` and `Framebuffer` stay on that side). `docs/API.md` on `render-master` still says the crash-sim viewport is not wired and that the CSV line replay is the viewport. Updating that note, and adding a directory player or a test that loads one of these files, is Broadsword-side.
+
+Also still open on that side, and not claimed here: Khronos sample-viewer parity (roadmap node 2.5), TAA, bloom, a GPU path, normal maps, clearcoat, transmission, alpha blending, and a captured HDR. The metallic-roughness numbers above are inputs to that shader, not a check that the shader matches a reference photo.

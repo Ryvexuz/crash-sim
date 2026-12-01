@@ -1,5 +1,7 @@
 #[path = "cli/ai_race.rs"]
 mod ai_race;
+#[path = "cli/gltf.rs"]
+mod gltf;
 #[path = "cli/net_peer.rs"]
 mod net_peer;
 #[path = "cli/net_race.rs"]
@@ -126,6 +128,9 @@ fn main() {
     let ai_args: Vec<String> = std::env::args().skip(1).collect();
     if ai_args.first().map(String::as_str) == Some("tune") {
         exit(tune::run_tune_cli(&ai_args[1..]));
+    }
+    if ai_args.first().map(String::as_str) == Some("gltf") {
+        exit(gltf::run_gltf_cli(&ai_args[1..]));
     }
     if ai_args.iter().any(|a| a == "--shell") {
         exit(crash_sim::shell::run(
