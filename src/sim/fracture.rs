@@ -246,7 +246,13 @@ fn weld_force(sim: &Sim, w: &Weld) -> ForceRead {
 
 /// Elastic axial force k * (len - rest), tension positive. None when the length
 /// is below the force cutoff or not finite, matching a skipped beam force.
-fn elastic_axial(sim: &Sim, a: usize, b: usize, rest: f64, stiffness: f64) -> Option<f64> {
+pub(in crate::sim) fn elastic_axial(
+    sim: &Sim,
+    a: usize,
+    b: usize,
+    rest: f64,
+    stiffness: f64,
+) -> Option<f64> {
     let d = sim.pos[b] - sim.pos[a];
     let len2 = d.dot(d);
     if !(len2.is_finite() && len2 >= MIN_LEN * MIN_LEN) {
@@ -380,14 +386,14 @@ pub(super) fn apply_cuts(sim: &mut Sim, substep: u32, h: f64) -> usize {
     n
 }
 
-fn scaled_normal(vel: Vec3, normal: Vec3, scale: f64) -> Vec3 {
+pub(in crate::sim) fn scaled_normal(vel: Vec3, normal: Vec3, scale: f64) -> Vec3 {
     let along = vel.dot(normal);
     vel - normal * (along * (1.0 - scale))
 }
 
 /// Closest-point normal and the kinetic energy of the two nodes along it.
 /// None when the beam misses the capsule.
-fn cut_hit(sim: &Sim, cut: &Cut, a: usize, b: usize) -> Option<(Vec3, f64)> {
+pub(in crate::sim) fn cut_hit(sim: &Sim, cut: &Cut, a: usize, b: usize) -> Option<(Vec3, f64)> {
     let (on_beam, on_blade, dist2) = segment_closest(sim.pos[a], sim.pos[b], cut.p0, cut.p1)?;
     let radius2 = cut.radius * cut.radius;
     if !(dist2.is_finite() && radius2.is_finite() && dist2 <= radius2) {

@@ -1,4 +1,4 @@
-use crate::{Body, BreakEvent, Config, FractureEvent, FractureKind, Sample, Sim};
+use crate::{Body, BreakEvent, Config, FractureEvent, FractureKind, Sample, Sim, SplitEvent};
 
 /// Everything a body run produces: the samples of the good steps, the first contact time, every
 /// beam break, every opt-in fracture, and the run's verdict.
@@ -7,6 +7,7 @@ pub struct Report {
     pub first_contact_s: Option<f64>,
     pub breaks: Vec<BreakEvent>,
     pub fractures: Vec<FractureEvent>,
+    pub splits: Vec<SplitEvent>,
     pub result: Result<(), String>,
 }
 
@@ -59,6 +60,7 @@ pub fn run_body_report(cfg: &Config, body: &Body) -> Report {
             first_contact_s: None,
             breaks: Vec::new(),
             fractures: Vec::new(),
+            splits: Vec::new(),
             result: Err(e),
         },
     }
@@ -79,6 +81,7 @@ fn run_sim(mut sim: Sim) -> Report {
                 first_contact_s: sim.first_contact_s,
                 breaks: sim.breaks,
                 fractures: sim.fractures,
+                splits: sim.splits,
                 result,
             };
         }
@@ -89,6 +92,7 @@ fn run_sim(mut sim: Sim) -> Report {
         first_contact_s: sim.first_contact_s,
         breaks: sim.breaks,
         fractures: sim.fractures,
+        splits: sim.splits,
         result: Ok(()),
     }
 }

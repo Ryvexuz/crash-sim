@@ -633,7 +633,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) {
         eprintln!("--settle-by, --settle-hold, --settle-speed, --energy-rise and --energy-gain need --settle-report");
         usage()
     }
-    let (samples, first_contact, breaks, fractures, result) = match &body {
+    let (samples, first_contact, breaks, fractures, splits, result) = match &body {
         Some(b) => {
             let r = run_body_report(&cfg, b);
             (
@@ -641,12 +641,13 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) {
                 r.first_contact_s,
                 r.breaks,
                 r.fractures,
+                r.splits,
                 r.result,
             )
         }
         None => {
             let (s, f, r) = run_checked_with_contact(&cfg);
-            (s, f, Vec::new(), Vec::new(), r)
+            (s, f, Vec::new(), Vec::new(), Vec::new(), r)
         }
     };
     // The run's own error is reported first, before any output write, so a failed write
@@ -686,6 +687,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) {
     }
     if events && !fractures.is_empty() {
         emit(&fracture_events_text(&fractures));
+    }
+    if events && !splits.is_empty() {
+        emit(&split_events_text(&splits));
     }
     if result.is_err() {
         exit(1);

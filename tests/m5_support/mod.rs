@@ -253,6 +253,7 @@ pub fn empty_body() -> Body {
         planes: Vec::new(),
         welds: Vec::new(),
         cuts: Vec::new(),
+        seams: Vec::new(),
     }
 }
 

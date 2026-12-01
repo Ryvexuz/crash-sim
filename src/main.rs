@@ -18,8 +18,8 @@ use pulse_run::{pulse_params, run_pulse};
 mod single_run;
 
 use crash_sim::{
-    events_text, fracture_events_text, run_body_report, run_checked_with_contact, to_csv,
-    to_csv_with_broken, Config,
+    events_text, fracture_events_text, run_body_report, run_checked_with_contact,
+    split_events_text, to_csv, to_csv_with_broken, Config,
 };
 use std::io::Write;
 use std::process::exit;
