@@ -20,6 +20,7 @@ seam roll through <x> <y> <z> normal <nx> <ny> <nz> strength <F>
 seam side through <x> <y> <z> normal <nx> <ny> <nz> energy <U>
 seam pole <x1> <y1> <z1> <x2> <y2> <z2> radius <r> energy <U> through <x> <y> <z> normal <nx> <ny> <nz>
 group <name> <id> [<id> ...]
+voronoi <group> seeds <n>
 velocity <group> <vx> <vy> <vz>
 wheel <name> mount <id> [<id> ...] radius <r> width <w> mass <m> inertia <i> steerable <yes|no> driven <yes|no> braked <yes|no>
 suspension <wheel> spring <k> damper <c> rest <length> travel <min> <max>
@@ -75,6 +76,7 @@ A solid is the material of the m5 crush zone and a tet is one linear tetrahedron
 - `weld <a> <b> strength <F> stiffness <k> [damping <c>]`: after the `tet` lines. Both nodes are declared above, they differ, and they are not at the same position (a zero-length weld is refused at the first node id). `strength` (N, tensile tear) > 0 and `stiffness` (N/m) > 0. Optional `damping` (N s/m) is >= 0 and defaults to 0; `write` omits a zero. One weld per node pair, either order. A weld may use the same pair as a beam. At most `MAX_WELDS` = 100 000; the next is `too many welds`.
 - `cut <x1> <y1> <z1> <x2> <y2> <z2> radius <r> energy <U>`: after the `weld` lines. The two endpoints differ (a zero-length blade is refused at the first coordinate). `radius` (m) > 0 and `energy` (J) > 0. At most `MAX_CUTS` = 10 000.
 - `seam`: after the `cut` lines. One plane divides the nodes by the sign of `(position - through) · normal` at build, and the body can then be torn or cut in half across it (docs/physics/halve.md). `pull` and `roll` take `strength` (N) > 0. `side` takes `energy` (J) > 0. `pole` is a capsule (`radius` (m) > 0, `energy` (J) > 0, endpoints distinct) plus the same plane. The normal is not the zero vector. Both sides have at least one node, and at least one beam or weld crosses the plane. At most `MAX_SEAMS` = 16.
+- `voronoi <group> seeds <n>`: after the `group` lines and before `velocity`. The group is already declared and has at least 4 nodes. `seeds` is an integer from 3 to `MAX_VORONOI_SEEDS` (16), with no decimal point and no leading zero. At most one line. A file that has it is version 4. What the line does is `docs/physics/voronoi.md`. It is not on the NHTSA cars.
 
 ## Canonical form
 

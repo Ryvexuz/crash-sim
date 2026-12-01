@@ -254,6 +254,7 @@ pub fn empty_body() -> Body {
         welds: Vec::new(),
         cuts: Vec::new(),
         seams: Vec::new(),
+        voronoi: None,
     }
 }
 

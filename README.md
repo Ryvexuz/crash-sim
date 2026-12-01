@@ -15,20 +15,30 @@ cargo run --offline -- --duration 2 --drop-height 3 --no-tilt
 cargo test --offline
 ```
 
+## Agent
+
+`crash-sim agent` is a JSON-RPC 2.0 session on stdin and stdout (one object per line).
+`crash-sim agent --mcp` is the same session as an MCP server. An agent can describe a
+scenario, run it headless, read a CSV back, and compare a pulse with reference data.
+The methods, limits, and the checks this does not replace are in [docs/AGENT.md](docs/AGENT.md).
+
 ## Modes
 
 `src/main.rs` picks the mode from the flags, in this order (the first match wins):
 
 1. **Tune**: chosen by a leading `tune` command; usage `crash-sim tune --body <file.bsn> --out <dir> [--tune <file>]... [--set <keyword>.<name>.<field>=<value>]... [--jobs <1..=16>] [--show <prefix>]... -- <run flags...>`; doc [runtime tuning](docs/TUNING.md).
-2. **Game shell**: chosen by `--shell`; usage `crash-sim --shell`; doc [shell protocol](docs/SHELL.md), checks 3.1 to 3.3 of [Stage 7 milestone 3](docs/STAGE7.md).
-3. **Network peer (one of two machines)**: chosen by `--host <addr:port>` or `--join <addr:port>`, without `--input2`; usage `usage: crash-sim --body <car.bsn> --track <file> --grid-gap <m> --duration <s> (--host <addr:port> | --join <addr:port>) --input <file> --net-delay <ticks> --net-hash-every <ticks> --net-timeout <s> --net-connect-timeout <s> --net-seed <u64>`; docs [net messages](docs/NET.md), [Stage 7 milestone 4](docs/STAGE7.md).
-4. **Two-car reference run, no network**: chosen by any of `--input2`, `--net-delay`, `--net-hash-every`; usage `usage: crash-sim --body <car.bsn> --track <file> --grid-gap <m> --duration <s> --input <file> --input2 <file> --net-delay <ticks> --net-hash-every <ticks>`; doc [Stage 7 milestone 4](docs/STAGE7.md).
-5. **AI race**: chosen by `--ai <n>`; usage `usage: crash-sim --body <car.bsn> --track <file> --ai <n> --laps <N> --time-limit <s> --grid-gap <m> --ai-params <file> [--save-inputs <prefix>] [--substeps <n>]`; doc [Stage 7 milestone 2](docs/STAGE7.md).
-6. **Single run**: chosen by everything else; usage: the cube by default, `--body <file.bsn>` ([format](docs/FORMAT.md)), `--input <file>` (a driver script), `--live`, `--track <file>` (a timed lap, [Stage 7 milestone 1](docs/STAGE7.md)), and report flags `--summary`, `--events`, `--settle-report`, `--crumple-report`, `--slope-report`, `--drive-report`, `--pulse-report` ([Stage 6](docs/STAGE6.md), [Stage 6 milestones 4 and 5](docs/STAGE6-M4-M5.md)).
+2. **glTF directory**: chosen by a leading `gltf` command; usage `crash-sim gltf --out <dir> (--duration <s> ... | --replay <file.rpl> --body <file.bsn>)`; doc [glTF frames](docs/GLTF.md). Broadsword's `play_gltf_directory` reads that directory.
+3. **Game shell**: chosen by `--shell`; usage `crash-sim --shell`; doc [shell protocol](docs/SHELL.md), checks 3.1 to 3.3 of [Stage 7 milestone 3](docs/STAGE7.md).
+4. **Network peer (one of two machines)**: chosen by `--host <addr:port>` or `--join <addr:port>`, without `--input2`; usage `usage: crash-sim --body <car.bsn> --track <file> --grid-gap <m> --duration <s> (--host <addr:port> | --join <addr:port>) --input <file> --net-delay <ticks> --net-hash-every <ticks> --net-timeout <s> --net-connect-timeout <s> --net-seed <u64>`; docs [net messages](docs/NET.md), [Stage 7 milestone 4](docs/STAGE7.md).
+5. **Two-car reference run, no network**: chosen by any of `--input2`, `--net-delay`, `--net-hash-every`; usage `usage: crash-sim --body <car.bsn> --track <file> --grid-gap <m> --duration <s> --input <file> --input2 <file> --net-delay <ticks> --net-hash-every <ticks>`; doc [Stage 7 milestone 4](docs/STAGE7.md).
+6. **AI race**: chosen by `--ai <n>`; usage `usage: crash-sim --body <car.bsn> --track <file> --ai <n> --laps <N> --time-limit <s> --grid-gap <m> --ai-params <file> [--save-inputs <prefix>] [--substeps <n>]`; doc [Stage 7 milestone 2](docs/STAGE7.md).
+7. **Single run**: chosen by everything else; usage: the cube by default, `--body <file.bsn>` ([format](docs/FORMAT.md)), `--input <file>` (a driver script), `--live`, `--track <file>` (a timed lap, [Stage 7 milestone 1](docs/STAGE7.md)), and report flags `--summary`, `--events`, `--settle-report`, `--crumple-report`, `--slope-report`, `--drive-report`, `--pulse-report` ([Stage 6](docs/STAGE6.md), [Stage 6 milestones 4 and 5](docs/STAGE6-M4-M5.md)).
 
 ## Docs and examples
 
 - [docs/BENCH.md](docs/BENCH.md): Timing harness (`examples/bench.rs`).
+- [docs/STAGE12.md](docs/STAGE12.md): End-to-end pipeline and the measured performance pass.
+- [IDEAS.md](IDEAS.md): Gaps found while running that pipeline.
 - [docs/DRIVE_FEEL.md](docs/DRIVE_FEEL.md): Why the car drives "like ice" (measure only).
 - [docs/CAD-FOLD.md](docs/CAD-FOLD.md): Sheet-metal fold of the Stage 8 rail, and its folding load.
 - [docs/FORMAT.md](docs/FORMAT.md): The `.bsn` format, versions 1, 2, 3 and 4.
@@ -156,15 +166,19 @@ is `2.5e8 * thickness`, not a steel finite-element model. OpenCascade is LGPL, s
 is not linked.
 
 A crash rail is a 2D sketch solved by [ezpz](https://docs.rs/ezpz) 0.2 (MIT): fix,
-horizontal, vertical, distance and a wall offset, then extruded. The section is the
-60 mm × 50 mm × 1.8 mm rectangle, 300 mm long, used as a front-rail column in the
-IRJET front-load-beam studies (2018 and 2022). The sharp rectangle is extruded; those
-studies also fillet the corners by 5 mm. The steel is ArcelorMittal DP590, galvanized,
-ASTM longitudinal typical yield 365 MPa (datasheet, September 2016). Young's modulus is
-210 GPa. Four corner longerons split the section: stiffness `E A / (4 L)` = 67.032 MN/m
-each, yield strain `365 / 210000` = 0.001738, so the rail's squash load is
-`sigma A` = 139.81 kN. At 15 m/s into a wall the longerons yield. The force after yield
-is that squash load. Thin-wall folding, which runs at a lower mean force, is still open.
+horizontal, vertical, distance, a wall offset, and an arc radius, then extruded. The
+section is the 60 mm × 50 mm × 1.8 mm rectangle, 300 mm long, with 5 mm corner fillets,
+used as a front-rail column in the IRJET front-load-beam studies (2018 and 2022). A zero
+fillet is the sharp rectangle. The steel is ArcelorMittal DP590, galvanized, ASTM
+longitudinal typical yield 365 MPa and tensile 620 MPa (datasheet, September 2016).
+Young's modulus is 210 GPa. Four corner longerons split the filleted section:
+stiffness `E A / (4 L)` = 64.815 MN/m each, yield strain `365 / 210000` = 0.001738,
+so `crash_bsn` plateaus at the squash load `sigma A` = 135.185 kN. The folding load
+is separate, in [docs/CAD-FOLD.md](docs/CAD-FOLD.md): the symmetric mode with κ, at
+the 365 MPa yield, is 48.266 kN (about 48.3 kN). The 492.5 MPa average of yield and
+tensile strength would be about 65.1 kN, and the 1983 formula without κ about 35.2 kN.
+Those two are bounds. The crash plateau stays 48.3 kN. At 15 m/s into a wall the
+longerons yield.
 
 ## Replay and video
 
@@ -180,11 +194,11 @@ generated sound are not in this change.
 
 ## glTF frames for graphics v2
 
-`crash-sim gltf` writes one glTF 2.0 file per output step. Broadsword graphics v2
-loads that file with `load_gltf` and shades it as metallic-roughness triangles.
-The command steps the same `Sim` as a CSV run and only reads positions afterwards,
-so the solver output is unchanged. Limits, the file layout and the Broadsword
-work that is still open are in [docs/GLTF.md](docs/GLTF.md).
+`crash-sim gltf` writes one glTF 2.0 file per output step, plus `manifest.txt`
+in the `gltf-replay 1` grammar. Broadsword's directory player reads that
+directory and stops at the `frames` count. The command steps the same `Sim` as a
+CSV run and only reads positions afterwards, so the solver output is unchanged.
+Limits and the file layout are in [docs/GLTF.md](docs/GLTF.md).
 
 ```
 cargo run --offline -- gltf --out out --duration 0.04
@@ -201,6 +215,8 @@ tension. A `cut` line is a blade capsule that severs a beam when the beam's kine
 energy along the cut can pay the fracture energy. Files that set none of these,
 including both NHTSA cars, run as before. No threshold was fitted to Accent or Rio.
 The blade does not push, welds have no shear, and nothing here is a validated crash test.
+
+A `voronoi` line, still opt-in and still version 4, waits for one of those failures inside a named group and then hands that group to rigid chunks. The diagram is spade (MIT OR Apache-2.0). The chunks are Rapier rigid bodies, which this crate already links. The write-up is [docs/physics/voronoi.md](docs/physics/voronoi.md). A file without the line does not enter that pass.
 
 ## Pulse comparison
 
@@ -227,8 +243,10 @@ Agent status, a mesh panel and a phone view are not in this change.
 
 ## Full pipeline
 
-`pipeline::run` extrudes the nose and compiles that skin with `skin::compile`, then
-steps that body and films those nodes. On
+`crash-sim pipeline` and `pipeline::run` extrude the nose and compile that skin with
+`skin::compile`, then step that body in a studio session and film those nodes.
+[docs/STAGE12.md](docs/STAGE12.md) has the command, the phase times, and what the
+performance pass did and did not change. On
 `scenarios/validation_wall.bsn`, gravity 0, 5 steps of 1 ms with 10 substeps,
 extrude 0.05 m: the body grows from 48 nodes to 56. Nose node 48 starts at
 2.153000 m, the edited length, and the step takes it to 2.118293 m. The first

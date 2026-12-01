@@ -176,6 +176,53 @@ fn published_square_and_rectangular_fold_loads_match() {
 }
 
 #[test]
+fn the_front_rail_keeps_the_symmetric_load_and_records_the_bounds() {
+    use crash_sim::cad::{
+        average_flow_stress_pa, mode_b_fold_force, pre_kappa_fold_force, MODE_B_UPPER_FRONT_RAIL_N,
+    };
+    let rail = CrashRail::front_rail();
+    let pm = FoldedRail::from_rail(&rail).unwrap().fold_load_n().unwrap();
+    // About 48.3 kN. The formula on these sides is 48.266 kN.
+    assert!(near(pm, 48_266.38939391521, 1.0e-4), "Pm {pm}");
+    assert!(
+        (pm / 1.0e3 - 48.3).abs() < 0.05,
+        "Pm {pm} is not about 48.3 kN"
+    );
+
+    let mode_b = mode_b_fold_force(0.060, 0.050, 0.0018, DP590_YIELD_PA).unwrap();
+    assert!(
+        (mode_b / 1.0e3 - 37.9).abs() < 0.05,
+        "mode B {mode_b} is not about 37.9 kN"
+    );
+    assert!(
+        pm > mode_b && pm < MODE_B_UPPER_FRONT_RAIL_N,
+        "Pm {pm} is outside mode B's {mode_b} to {MODE_B_UPPER_FRONT_RAIL_N}"
+    );
+    assert!((MODE_B_UPPER_FRONT_RAIL_N - 49.2e3).abs() < 1.0);
+
+    let average = mean_fold_force(0.060, 0.050, 0.0018, average_flow_stress_pa()).unwrap();
+    assert!(
+        (average / 1.0e3 - 65.1).abs() < 0.05,
+        "average flow {average} is not about 65.1 kN"
+    );
+    assert!(near(
+        average_flow_stress_pa(),
+        0.5 * (365.0e6 + 620.0e6),
+        0.0
+    ));
+    // The average is recorded. It is not the plateau.
+    assert!((average - pm).abs() > 1.0e3);
+
+    let pre_kappa = pre_kappa_fold_force(0.060, 0.050, 0.0018, DP590_YIELD_PA).unwrap();
+    assert!(
+        (pre_kappa / 1.0e3 - 35.2).abs() < 0.05,
+        "1983 load {pre_kappa} is not about 35.2 kN"
+    );
+    assert!(near(pre_kappa, pm * AJ1984_KAPPA, 1.0e-6));
+    assert!(pre_kappa < mode_b);
+}
+
+#[test]
 fn the_front_rail_folds_onto_its_solved_sketch() {
     let rail = CrashRail::front_rail();
     let folded = FoldedRail::from_rail(&rail).expect("fold");
@@ -187,30 +234,46 @@ fn the_front_rail_folds_onto_its_solved_sketch() {
         assert!(near(folded.mid()[i].y, mid_y, 1.0e-12));
     }
     let pts = folded.neutral_section().unwrap();
-    assert_eq!(pts.len(), 5);
-    for i in 0..4 {
-        assert!(
-            near(pts[i].z, folded.mid()[i].x, 1.0e-8) && near(pts[i].y, folded.mid()[i].y, 1.0e-8),
-            "corner {i}: {:?} vs {:?}",
-            (pts[i].z, pts[i].y),
-            folded.mid()[i]
-        );
-    }
-    let close = (pts[4].z - pts[0].z).hypot(pts[4].y - pts[0].y);
+    let close = (pts.last().unwrap().z - pts[0].z).hypot(pts.last().unwrap().y - pts[0].y);
     assert!(close < 1.0e-8, "did not close: {close}");
 
     let developed = folded.sheet().developed_length().unwrap();
     assert!(
         near(developed, rail.area() / rail.wall, 1.0e-9),
-        "{developed}"
+        "{developed} vs {}",
+        rail.area() / rail.wall
     );
+    // The default rail is the 5 mm fillet. Neutral radius is the fillet minus half the wall.
+    assert_eq!(folded.sheet().k_factor, 0.5);
+    assert!(folded
+        .sheet()
+        .bends
+        .iter()
+        .all(|b| near(b.inner_radius, 0.005 - 0.0018, 1.0e-12)));
+    assert_eq!(rail.fillet, 0.005);
+
+    let sharp = CrashRail {
+        fillet: 0.0,
+        ..rail
+    };
+    let sharp_fold = FoldedRail::from_rail(&sharp).expect("sharp fold");
+    assert_eq!(sharp_fold.sheet().k_factor, 0.0);
+    assert!(sharp_fold
+        .sheet()
+        .bends
+        .iter()
+        .all(|b| b.inner_radius == 0.0));
     assert!(near(
-        developed,
+        sharp_fold.sheet().developed_length().unwrap(),
         2.0 * (0.060 + 0.050 - 2.0 * 0.0018),
         1.0e-9
     ));
-    assert_eq!(folded.sheet().k_factor, 0.0);
-    assert!(folded.sheet().bends.iter().all(|b| b.inner_radius == 0.0));
+    // The fillet does not move C, so the two rails share the folding load.
+    assert!(near(
+        sharp_fold.fold_load_n().unwrap(),
+        folded.fold_load_n().unwrap(),
+        1.0e-6
+    ));
 
     let t = 0.0018_f64;
     let c = 0.055_f64;
@@ -254,6 +317,7 @@ fn the_front_rail_folds_onto_its_solved_sketch() {
 
     let stocky = CrashRail {
         wall: 0.008,
+        fillet: 0.0,
         ..rail
     };
     let stocky = FoldedRail::from_rail(&stocky).unwrap();

@@ -1,9 +1,11 @@
 mod fracture;
 mod halve;
 mod unload;
+mod voronoi;
 
 pub use fracture::{Cut, FractureEvent, FractureKind, Weld};
 pub use halve::{split_events_text, SplitEvent};
+pub use voronoi::DebrisChunk;
 
 use super::*;
 
@@ -143,6 +145,9 @@ pub(crate) struct DynamicsCheckpoint {
     yield_refused: Vec<usize>,
     car: Option<vehicle::Car>,
     first_contact_s: Option<f64>,
+    /// Opt-in debris, including the Rapier world once a group has shattered.
+    /// `None` on every body that has no `voronoi` line.
+    voronoi: Option<voronoi::State>,
 }
 
 pub struct Sim {
@@ -206,6 +211,10 @@ pub struct Sim {
     /// The per-node extra force of the tilted-gravity and car path of `integrate`, kept between
     /// substeps so the path does not allocate one Vec per substep (like `vehicle::StepScratch`).
     pub(super) extra_scratch: Vec<Vec3>,
+    /// Opt-in Voronoi debris. None unless the file has a `voronoi` line, in which case the
+    /// fracture passes can hand that group to rigid chunks. A body without the line never
+    /// reads it.
+    voronoi: Option<voronoi::State>,
 }
 
 /// The step-limit refusal of every body sim (`Sim::build_from_body`, with and without wheels):
@@ -319,6 +328,7 @@ impl Sim {
             solver,
             step: 0,
             extra_scratch: Vec::new(),
+            voronoi: None,
         }
     }
 
@@ -532,6 +542,7 @@ impl Sim {
             solver,
             step: 0,
             extra_scratch: Vec::new(),
+            voronoi: voronoi::prepare(body)?,
         })
     }
 
@@ -565,6 +576,13 @@ impl Sim {
     /// wheels' terms (`vehicle::Car::energy`) for a car. For a body without wheels and without
     /// tilt it equals `settle::total_energy`.
     pub fn total_energy(&self) -> f64 {
+        self.total_energy_and_strain().0
+    }
+
+    /// `total_energy` and the largest unbroken |strain|, from one beam-length walk.
+    /// The energy additions stay in the same order. Strain matches `max_strain_unbroken`:
+    /// a NaN strain makes the result NaN, and `f64::max` is not applied to that NaN.
+    pub fn total_energy_and_strain(&self) -> (f64, f64) {
         let gv = self.gravity_vector();
         let mut e = 0.0;
         for i in 0..self.pos.len() {
@@ -573,15 +591,22 @@ impl Sim {
         }
         // The unbroken beams in index order, read in place (no copy: this runs every substep of
         // a car's settle report).
-        for (b, _) in self
-            .beams
-            .iter()
-            .zip(&self.broken)
-            .filter(|(_, &broken)| !broken)
-        {
+        let mut max_strain = 0.0_f64;
+        let mut strain_nan = false;
+        for (b, &broken) in self.beams.iter().zip(&self.broken) {
+            if broken {
+                continue;
+            }
             let stretch = (self.pos[b.a] - self.pos[b.b]).length() - b.rest;
             e += 0.5 * b.stiffness * stretch * stretch;
+            let s = stretch.abs() / b.rest;
+            if s.is_nan() {
+                strain_nan = true;
+            } else if !strain_nan {
+                max_strain = max_strain.max(s);
+            }
         }
+        let max_strain = if strain_nan { f64::NAN } else { max_strain };
         // Live welds only. An empty list adds nothing, so a body without welds
         // keeps the same energy bits.
         if !self.welds.is_empty() {
@@ -590,7 +615,7 @@ impl Sim {
         if let Some(car) = &self.car {
             e += car.energy(&self.planes, gv);
         }
-        e
+        (e, max_strain)
     }
 
     /// One solver substep of length `h`, including contacts but no material passes.
@@ -860,6 +885,7 @@ impl Sim {
             yield_refused: self.yield_refused.clone(),
             car: self.car.clone(),
             first_contact_s: self.first_contact_s,
+            voronoi: self.voronoi.clone(),
         }
     }
 
@@ -876,6 +902,7 @@ impl Sim {
         self.yield_refused.clone_from(&saved.yield_refused);
         self.car.clone_from(&saved.car);
         self.first_contact_s = saved.first_contact_s;
+        self.voronoi.clone_from(&saved.voronoi);
     }
 
     /// One complete substep: integrate (including contacts), breaks, yield, then unload.
@@ -905,6 +932,9 @@ impl Sim {
         // No seam: this returns before it reads a node. Existing files take that path.
         if !self.seams.is_empty() {
             halve::apply(self, substep, h);
+        }
+        if self.voronoi.is_some() {
+            voronoi::after_passes(self, substep, h);
         }
         if let Some(mask) = broken_when_stepped {
             self.commit_rests(&mask);
@@ -938,6 +968,9 @@ impl Sim {
     /// non-finite or strain is NaN or above the limit.
     pub fn check(&self) -> Result<(), String> {
         if let Some(e) = self.solver.check() {
+            return Err(e);
+        }
+        if let Some(e) = voronoi::failure(self) {
             return Err(e);
         }
         let finite = |v: &Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();

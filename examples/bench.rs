@@ -262,6 +262,7 @@ fn m5_body() -> Body {
         welds: Vec::new(),
         cuts: Vec::new(),
         seams: Vec::new(),
+        voronoi: None,
     }
 }
 

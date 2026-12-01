@@ -2,7 +2,7 @@
 
 Opt-in failure for the node-beam model. A body that does not set `fail_force`, a `weld` line or a `cut` line never enters these passes. The cube, the box, the cars and both NHTSA wall files are in that set, so their samples do not move. Code: `src/sim/fracture.rs`. Grammar: `docs/FORMAT.md`, version 4.
 
-This is not the Broadsword roadmap's node 3.4. That node is Voronoi fracture into rigid chunks, and it is not built. `DEVELOPMENT_PLAN.md` stage 6 already counts permanent crumple as its breaking check; that is `yield_strain` and `break_strain`. What this file adds is axial fracture, a spot-weld tear and a blade that severs a member.
+Broadsword node 3.4, Voronoi chunks handed to rigid bodies, is the opt-in layer in `docs/physics/voronoi.md`. It runs only after a fracture from this file, and only when the body has a `voronoi` line. `DEVELOPMENT_PLAN.md` stage 6 already counts permanent crumple as its breaking check; that is `yield_strain` and `break_strain`. What this file adds is axial fracture, a spot-weld tear and a blade that severs a member.
 
 ## What is not claimed
 

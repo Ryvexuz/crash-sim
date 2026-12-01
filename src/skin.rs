@@ -132,6 +132,7 @@ pub fn compile(editor: &Editor, spec: &Spec<'_>) -> Result<Coupled, String> {
             welds: Vec::new(),
             cuts: Vec::new(),
             seams: Vec::new(),
+            voronoi: None,
         },
     };
     let material = body

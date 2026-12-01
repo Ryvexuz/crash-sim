@@ -2,7 +2,7 @@
 
 `crash-sim gltf` writes the deformed body as glTF 2.0 so Broadsword's graphics v2 loader can shade it. The two crates share a file and nothing else. This crate does not link the renderer, and the renderer does not link this crate.
 
-Graphics v2 lives on Broadsword branch `render-master` at merge `78fd6a3` (PR #1, "Graphics v2: metallic-roughness PBR, glTF, and soft shadows"). On that branch the crate root is the renderer (`src/gltf_load.rs`, `docs/API.md`). `ROADMAP.md` on Broadsword `main` still says graphics v2 is unmerged on `cursor/graphics-v2-pbr-785a` and that the crash-sim viewport draws CSV lines. That row is stale.
+Graphics v2 lives on Broadsword branch `render-master` at merge `78fd6a3` (PR #1, "Graphics v2: metallic-roughness PBR, glTF, and soft shadows"). On that branch the crate root is the renderer (`src/gltf_load.rs`, `docs/API.md`). The directory player is `src/dir_play.rs` on the same branch (PR #5, merge `191b3f4`, and PR #8, merge `238a9c2`). It parses this manifest and opens only the frames the manifest names. `ROADMAP.md` on Broadsword `main` still says graphics v2 is unmerged on `cursor/graphics-v2-pbr-785a` and that the crash-sim viewport draws CSV lines. That row is stale.
 
 `load_gltf` from that merge accepted a cube frame, a `box.bsn` skin and a `--beams` frame written by this exporter, and `render_pbr` shaded a non-empty picture of each. That check is not in Broadsword's tests. The loader's rules, which the writer follows:
 
@@ -42,6 +42,8 @@ structure skin|cube|beams|mesh
 
 The same `dt`, frame index, structure name and node count are repeated in `asset.extras` of each file. `asset.generator` is `crash-sim gltf-replay 1`.
 
+`parse_gltf_manifest` on the player accepts this shape and refuses anything else. Five records, in this order, with no blank line and no carriage return. A missing final newline is still accepted; the file this exporter writes ends with a newline. `dt` is one token and a finite number greater than 0. `frames` is a whole number from 1 to 2000, counting the pose at t = 0. `nodes` is a whole number from 1 to 100000, the body's node count, kept as written even when a skin omits an interior vertex. `structure` is one token of at most 32 characters: a letter, then letters, digits, `_` or `-`. This exporter writes `skin`, `cube`, `beams` or `mesh`. A listed frame larger than 32 MiB is refused by the player before it is parsed, and this exporter refuses that frame as well.
+
 ## What the triangles are
 
 | `structure` | When | Triangles |
@@ -70,11 +72,13 @@ Positions in the file are the f32 values of the f64 node positions (IEEE cast, l
 - It does not read a `.bsm`, an extruded nose or a sculpt. A body whose rest pose is still a rectangular lattice exports that lattice. A body that is no longer a lattice exports beam prisms (`--beams` forces prisms even for a lattice).
 - It does not follow a broken skin edge. The skin keeps its rest triangles after a beam breaks.
 - It does not write an animation, a skin, a morph or a `.glb`. One frame per file is the subset the current loader draws.
-- It refuses more than 2000 frames (counting t = 0), including a duration whose step count does not fit in an integer (`--duration 1e20` exits 2, it does not panic). It also refuses more than 100 000 nodes, or 100 000 triangles in the un-broken structure. A zero-length beam is skipped. A frame is refused when no triangle remains (every beam broken or collapsed, or every face degenerate), and no earlier success is returned: the function either returns the whole directory's text or an error. A write that fails halfway can leave a partial directory. A successful shorter export does not delete stale higher frame files; the manifest count is the run.
+- It refuses more than 2000 frames (counting t = 0), including a duration whose step count does not fit in an integer (`--duration 1e20` exits 2, it does not panic). It also refuses more than 100 000 nodes, 100 000 triangles in the un-broken structure, or a single frame whose file would be larger than 32 MiB. A zero-length beam is skipped. A frame is refused when no triangle remains (every beam broken or collapsed, or every face degenerate), and no earlier success is returned: the function either returns the whole directory's text or an error. A write that fails halfway can leave a partial directory. A successful shorter export does not delete stale higher frame files; the manifest count is the run.
 - It does not shell out to the renderer or to FFmpeg. The existing `encode_mp4` path is the point-sprite replay and is unchanged.
 
-## Broadsword work still open
+## The directory player
 
-This repo cannot call `load_gltf` or `render_pbr`; those functions are in the other repo. A player there would read `manifest.txt`, call `load_gltf` on each `frame_NNNNNN.gltf`, and pass the primitives to `render_pbr` (the camera, `PbrLight`, `ImageLight` and `Framebuffer` stay on that side). `docs/API.md` on `render-master` still says the crash-sim viewport is not wired and that the CSV line replay is the viewport. Updating that note, and adding a directory player or a test that loads one of these files, is Broadsword-side.
+`play_gltf_directory` reads `manifest.txt`, calls `load_gltf` on each listed `frame_NNNNNN.gltf`, and passes those primitives to `render_pbr`. The camera, `PbrLight`, `ImageLight` and image size belong to that caller. The manifest does not store them. `nodes` is kept as written. A skin that omits an interior vertex still records the body's node count, and the player does not recount the mesh. This crate does not link the renderer.
 
-Also still open on that side, and not claimed here: Khronos sample-viewer parity (roadmap node 2.5), TAA, bloom, a GPU path, normal maps, clearcoat, transmission, alpha blending, and a captured HDR. The metallic-roughness numbers above are inputs to that shader, not a check that the shader matches a reference photo.
+`docs/API.md` on `render-master` describes that player and still names the CSV line replay as the crash-sim viewport. The directory player reads these files. It does not replace that viewport.
+
+Still open on the renderer, and not claimed here: Khronos sample-viewer parity (roadmap node 2.5), TAA, bloom, a GPU path, normal maps, clearcoat, transmission, alpha blending, and a captured HDR. The metallic-roughness numbers above are inputs to that shader, not a check that the shader matches a reference photo.

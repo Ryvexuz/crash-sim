@@ -112,6 +112,7 @@ fn box_body(pts: &[Vec3]) -> Body {
         welds: Vec::new(),
         cuts: Vec::new(),
         seams: Vec::new(),
+        voronoi: None,
     }
 }
 

@@ -4,6 +4,7 @@
 //! the same nodes and beams with Rapier's soft-body solver (Parry contact, Coulomb friction,
 //! plastic edge rest lengths).
 
+pub mod agent;
 pub mod ai;
 pub mod ai_params;
 pub mod analysis;
@@ -53,8 +54,8 @@ pub use format::{Body, ParseError};
 pub use physics::*;
 pub use runner::*;
 pub use sim::{
-    split_events_text, Beam, BreakEvent, Config, Cut, FractureEvent, FractureKind, Sample, Sim,
-    SplitEvent, Weld,
+    split_events_text, Beam, BreakEvent, Config, Cut, DebrisChunk, FractureEvent, FractureKind,
+    Sample, Sim, SplitEvent, Weld,
 };
 
 pub(crate) use collide::Plane;

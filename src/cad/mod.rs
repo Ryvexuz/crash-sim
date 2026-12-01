@@ -5,20 +5,26 @@
 //! the solid writes to STEP and STL. The beam model is not a steel FEM: its stiffness is
 //! `2.5e8 * thickness` so a thicker plate is stiffer and the 0.1 ms step stays stable.
 //!
-//! A crash rail is a constrained 2D section (`sketch`) extruded along its length. Its
-//! longeron stiffness and yield come from the steel and the section (`rail`). Folding
-//! that section, and the lower folding load of the tube, are opt-in (`fold`).
+//! A crash rail is a constrained 2D section (`sketch`) extruded along its length. The
+//! default front rail fillets the corners by 5 mm. Its longeron stiffness and squash yield
+//! come from the steel and the section (`rail`). Folding that section, and the lower
+//! folding load of the tube, are opt-in (`fold`). The default folding load uses the
+//! symmetric mode with κ and the 365 MPa yield.
 
 mod fold;
 mod rail;
 mod sketch;
 
 pub use fold::{
-    half_fold_length, mean_fold_force, Bend, FoldedRail, Pose2, SectionPoint, SheetFold,
-    AJ1984_HALF_FOLD_COEFF, AJ1984_KAPPA, AJ1984_MEAN_COEFF, SYMMETRIC_MODE_MIN_SIDE_RATIO,
-    THIN_WALL_MIN_SIDE_RATIO,
+    average_flow_stress_pa, half_fold_length, mean_fold_force, mode_b_fold_force,
+    pre_kappa_fold_force, Bend, FoldedRail, Pose2, SectionPoint, SheetFold, AJ1984_HALF_FOLD_COEFF,
+    AJ1984_KAPPA, AJ1984_MEAN_COEFF, MODE_B_CUBE_COEFF, MODE_B_OFFSET, MODE_B_SQUARE_COEFF,
+    MODE_B_UPPER_FRONT_RAIL_N, SYMMETRIC_MODE_MIN_SIDE_RATIO, THIN_WALL_MIN_SIDE_RATIO,
 };
-pub use rail::{CrashRail, TubeProfile, AXIAL_DAMPING_RATIO, DP590_YIELD_PA, STEEL_YOUNG_PA};
+pub use rail::{
+    CrashRail, SectionArc, TubeProfile, AXIAL_DAMPING_RATIO, DP590_TENSILE_PA, DP590_YIELD_PA,
+    FRONT_RAIL_FILLET_M, STEEL_YOUNG_PA,
+};
 pub use sketch::{Point2, Sketch};
 
 use truck_meshalgo::prelude::*;
