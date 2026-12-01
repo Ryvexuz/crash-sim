@@ -156,15 +156,19 @@ is `2.5e8 * thickness`, not a steel finite-element model. OpenCascade is LGPL, s
 is not linked.
 
 A crash rail is a 2D sketch solved by [ezpz](https://docs.rs/ezpz) 0.2 (MIT): fix,
-horizontal, vertical, distance and a wall offset, then extruded. The section is the
-60 mm × 50 mm × 1.8 mm rectangle, 300 mm long, used as a front-rail column in the
-IRJET front-load-beam studies (2018 and 2022). The sharp rectangle is extruded; those
-studies also fillet the corners by 5 mm. The steel is ArcelorMittal DP590, galvanized,
-ASTM longitudinal typical yield 365 MPa (datasheet, September 2016). Young's modulus is
-210 GPa. Four corner longerons split the section: stiffness `E A / (4 L)` = 67.032 MN/m
-each, yield strain `365 / 210000` = 0.001738, so the rail's squash load is
-`sigma A` = 139.81 kN. At 15 m/s into a wall the longerons yield. The force after yield
-is that squash load. Thin-wall folding, which runs at a lower mean force, is still open.
+horizontal, vertical, distance, a wall offset, and an arc radius, then extruded. The
+section is the 60 mm × 50 mm × 1.8 mm rectangle, 300 mm long, with 5 mm corner fillets,
+used as a front-rail column in the IRJET front-load-beam studies (2018 and 2022). A zero
+fillet is the sharp rectangle. The steel is ArcelorMittal DP590, galvanized, ASTM
+longitudinal typical yield 365 MPa and tensile 620 MPa (datasheet, September 2016).
+Young's modulus is 210 GPa. Four corner longerons split the filleted section:
+stiffness `E A / (4 L)` = 64.815 MN/m each, yield strain `365 / 210000` = 0.001738,
+so `crash_bsn` plateaus at the squash load `sigma A` = 135.185 kN. The folding load
+is separate, in [docs/CAD-FOLD.md](docs/CAD-FOLD.md): the symmetric mode with κ, at
+the 365 MPa yield, is 48.266 kN (about 48.3 kN). The 492.5 MPa average of yield and
+tensile strength would be about 65.1 kN, and the 1983 formula without κ about 35.2 kN.
+Those two are bounds. The crash plateau stays 48.3 kN. At 15 m/s into a wall the
+longerons yield.
 
 ## Replay and video
 
