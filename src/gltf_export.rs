@@ -4,6 +4,9 @@
 //! `render-master` (merge `78fd6a3`) reads one static triangle mesh: positions, normals,
 //! indices and a metallic-roughness material. It ignores animations, skins, morphs and
 //! lights, so each output step is its own `.gltf` with the buffer embedded as a data URI.
+//! The directory player on that branch (`src/dir_play.rs`, PR #5 merge `191b3f4`, PR #8
+//! merge `238a9c2`) reads `manifest.txt` in the `gltf-replay 1` grammar and opens
+//! `frame_NNNNNN.gltf` only up to the manifest's frame count.
 //! Nothing here writes back into the solver.
 
 use crate::mesh::{FaceMaterial, Mesh};
@@ -37,6 +40,10 @@ pub const MAX_FRAMES: usize = 2000;
 pub const MAX_NODES: usize = 100_000;
 /// Largest triangle count in one frame, before a broken beam is dropped.
 pub const MAX_TRIANGLES: usize = 100_000;
+/// Largest `frame_NNNNNN.gltf`, in bytes. The directory player refuses a larger file
+/// before parsing it (`GLTF_REPLAY_MAX_FILE_BYTES` in `src/dir_play.rs`). A frame of
+/// this many bytes is still accepted; one byte more is refused.
+pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 /// Metallic-roughness factors written into the file. Colours are linear, as glTF stores them.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,7 +250,19 @@ pub fn frame_gltf(
 ) -> Result<String, String> {
     check_frame(structure, positions)?;
     let prims = geometry(structure, positions, broken)?;
-    document(&prims, frame, dt, structure.name, structure.nodes)
+    let text = document(&prims, frame, dt, structure.name, structure.nodes)?;
+    frame_within_player_limit(text.len())?;
+    Ok(text)
+}
+
+/// The player's file cap. `len > MAX_FRAME_BYTES` matches `metadata.len() > cap` there:
+/// a frame of exactly the cap is still playable.
+fn frame_within_player_limit(bytes: usize) -> Result<(), String> {
+    if bytes > MAX_FRAME_BYTES {
+        Err(format!("frame is {bytes} bytes, above {MAX_FRAME_BYTES}"))
+    } else {
+        Ok(())
+    }
 }
 
 /// Write `manifest.txt` and `frame_000000.gltf` onward. Creates `dir`. Overwrites those
@@ -1011,6 +1030,18 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn the_player_file_cap_allows_the_limit_and_refuses_one_byte_over() {
+        assert_eq!(super::MAX_FRAME_BYTES, 32 * 1024 * 1024);
+        assert!(super::frame_within_player_limit(super::MAX_FRAME_BYTES).is_ok());
+        let err = super::frame_within_player_limit(super::MAX_FRAME_BYTES + 1).unwrap_err();
+        assert!(err.contains("above"), "{err}");
+        assert!(
+            err.contains(&(super::MAX_FRAME_BYTES + 1).to_string()),
+            "{err}"
+        );
     }
 
     #[test]

@@ -4,7 +4,8 @@
 
 use crash_sim::gltf_export::{
     export_replay, export_sim, frame_gltf, structure_from, structure_from_mesh, summary,
-    write_gltf_replay, DEFAULT_BEAM_RADIUS, GENERATOR, MAX_FRAMES, MAX_NODES, MAX_TRIANGLES,
+    write_gltf_replay, DEFAULT_BEAM_RADIUS, GENERATOR, MAX_FRAMES, MAX_FRAME_BYTES, MAX_NODES,
+    MAX_TRIANGLES,
 };
 use crash_sim::mesh::{FaceMaterial, Mesh, Paint};
 use crash_sim::replay::Replay;
@@ -652,6 +653,143 @@ const BROADSWORD_TRIANGLE: &str = r#"{
 }
 "#;
 
+/// The five records `parse_gltf_manifest` accepts on Broadsword `render-master`
+/// (`src/dir_play.rs` at merge `238a9c2`, PR #5 and PR #8). Kept here so the check
+/// does not link the renderer. The rejection strings below are the ones that test uses.
+const PLAYER_HEADER: &str = "gltf-replay 1";
+const PLAYER_MAX_FRAMES: u32 = 2000;
+const PLAYER_MAX_NODES: u32 = 100_000;
+
+#[derive(Debug)]
+struct PlayerManifest {
+    dt: f64,
+    frames: u32,
+    nodes: u32,
+    structure: String,
+}
+
+fn parse_player_manifest(text: &str) -> Result<PlayerManifest, String> {
+    if text.is_empty() {
+        return Err("the file is empty".into());
+    }
+    if text.contains('\r') {
+        return Err("a carriage return is not allowed".into());
+    }
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    if body.is_empty() || body.ends_with('\n') {
+        return Err("a blank line is not allowed".into());
+    }
+    let lines: Vec<&str> = body.split('\n').collect();
+    if lines.len() != 5 {
+        return Err(format!("expected 5 records, found {}", lines.len()));
+    }
+    if lines[0] != PLAYER_HEADER {
+        return Err(format!("the first record must be `{PLAYER_HEADER}`"));
+    }
+    let dt_text = player_field(lines[1], "dt")?;
+    let frames_text = player_field(lines[2], "frames")?;
+    let nodes_text = player_field(lines[3], "nodes")?;
+    let structure = player_field(lines[4], "structure")?;
+    let dt: f64 = dt_text
+        .parse()
+        .map_err(|_| format!("dt `{dt_text}` is not a number"))?;
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err("dt must be a finite number greater than 0".into());
+    }
+    let frames = player_whole(frames_text, "frames")?;
+    let nodes = player_whole(nodes_text, "nodes")?;
+    if frames == 0 {
+        return Err("frames must be at least 1".into());
+    }
+    if frames > PLAYER_MAX_FRAMES {
+        return Err(format!("frames {frames} is above {PLAYER_MAX_FRAMES}"));
+    }
+    if nodes == 0 {
+        return Err("nodes must be at least 1".into());
+    }
+    if nodes > PLAYER_MAX_NODES {
+        return Err(format!("nodes {nodes} is above {PLAYER_MAX_NODES}"));
+    }
+    if !player_structure_token(structure) {
+        return Err(format!("structure `{structure}` is not a single token"));
+    }
+    Ok(PlayerManifest {
+        dt,
+        frames,
+        nodes,
+        structure: structure.to_string(),
+    })
+}
+
+fn player_field<'a>(line: &'a str, key: &str) -> Result<&'a str, String> {
+    let mut parts = line.split(' ');
+    let got = parts.next().unwrap_or("");
+    if got != key {
+        return Err(format!("expected `{key}`, found `{got}`"));
+    }
+    let value = parts
+        .next()
+        .ok_or_else(|| format!("`{key}` has no value"))?;
+    if value.is_empty() || parts.next().is_some() {
+        return Err(format!("`{key}` must be one token"));
+    }
+    Ok(value)
+}
+
+fn player_whole(text: &str, key: &str) -> Result<u32, String> {
+    if text.starts_with('+') || text.starts_with('-') {
+        return Err(format!("`{key}` must be a whole number"));
+    }
+    text.parse::<u32>()
+        .map_err(|_| format!("`{key}` `{text}` is not a whole number"))
+}
+
+fn player_structure_token(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    s.len() <= 32 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn assert_directory_matches_manifest(
+    dir: &std::path::Path,
+    replay: &crash_sim::gltf_export::GltfReplay,
+) {
+    let on_disk = std::fs::read_to_string(dir.join("manifest.txt")).unwrap();
+    assert_eq!(on_disk, replay.manifest);
+    assert!(on_disk.ends_with('\n'));
+    assert!(!on_disk.contains('\r'));
+    let parsed = parse_player_manifest(&on_disk).unwrap();
+    assert_eq!(parsed.frames as usize, replay.frames.len());
+    assert_eq!(parsed.nodes as usize, replay.nodes);
+    assert_eq!(parsed.structure, replay.structure);
+    assert_eq!(parsed.dt.to_bits(), replay.dt.to_bits());
+    for index in 0..parsed.frames {
+        let name = format!("frame_{index:06}.gltf");
+        let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+        assert_eq!(text, replay.frames[index as usize]);
+        assert!(
+            text.len() <= MAX_FRAME_BYTES,
+            "{name} is {} bytes",
+            text.len()
+        );
+        let decoded = decode(&text);
+        assert!(!decoded.prims.is_empty(), "{name} has no triangle");
+        assert!(triangle_count(&decoded) > 0);
+        assert_eq!(decoded.generator, GENERATOR);
+        assert_eq!(decoded.frame, Some(index as u64));
+        assert_eq!(
+            decoded.structure.as_deref(),
+            Some(parsed.structure.as_str())
+        );
+        assert_eq!(decoded.nodes, Some(parsed.nodes as u64));
+        assert_eq!(decoded.dt.unwrap().to_bits(), parsed.dt.to_bits());
+        assert!(decoded.mesh_translation.is_empty());
+    }
+}
+
 #[test]
 fn base64_decoder_reads_hello() {
     assert_eq!(b64_decode("aGVsbG8="), b"hello");
@@ -1066,6 +1204,19 @@ fn the_cli_writes_a_skin_and_refuses_a_bad_flag() {
     assert!(!stdout.contains("min_y"));
     let manifest = std::fs::read_to_string(dir.join("manifest.txt")).unwrap();
     assert!(manifest.starts_with("gltf-replay 1\n"));
+    let parsed = parse_player_manifest(&manifest).unwrap();
+    assert_eq!(parsed.frames, 3);
+    assert_eq!(parsed.nodes, 12);
+    assert_eq!(parsed.structure, "skin");
+    assert_eq!(parsed.dt.to_bits(), 0.01_f64.to_bits());
+    for index in 0..parsed.frames {
+        let text = std::fs::read_to_string(dir.join(format!("frame_{index:06}.gltf"))).unwrap();
+        assert!(text.len() <= MAX_FRAME_BYTES);
+        let decoded = decode(&text);
+        assert!(triangle_count(&decoded) > 0);
+        assert_eq!(decoded.frame, Some(index as u64));
+        assert_eq!(decoded.structure.as_deref(), Some("skin"));
+    }
     assert!(dir.join("frame_000002.gltf").is_file());
     assert!(!dir.join("frame_000003.gltf").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -1146,4 +1297,181 @@ fn the_cli_cube_falls_between_the_first_and_last_frame() {
     };
     assert!(min_y(&last) < min_y(&first));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_player_grammar_rejects_the_dir_play_corpus() {
+    assert_eq!(MAX_FRAMES, PLAYER_MAX_FRAMES as usize);
+    assert_eq!(MAX_NODES, PLAYER_MAX_NODES as usize);
+    assert_eq!(MAX_FRAME_BYTES, 32 * 1024 * 1024);
+    let over_frames = format!(
+        "{PLAYER_HEADER}\ndt 0.01\nframes {}\nnodes 8\nstructure cube\n",
+        PLAYER_MAX_FRAMES + 1
+    );
+    let over_nodes = format!(
+        "{PLAYER_HEADER}\ndt 0.01\nframes 1\nnodes {}\nstructure cube\n",
+        PLAYER_MAX_NODES + 1
+    );
+    let long_structure = format!(
+        "{PLAYER_HEADER}\ndt 0.01\nframes 1\nnodes 8\nstructure {}\n",
+        "a".repeat(33)
+    );
+    let cases = [
+        ("", "empty"),
+        (
+            "gltf-replay 1\r\ndt 0.01\nframes 1\nnodes 8\nstructure cube\n",
+            "carriage",
+        ),
+        (
+            "gltf-replay 2\ndt 0.01\nframes 1\nnodes 8\nstructure cube\n",
+            "first record",
+        ),
+        (
+            "gltf-replay 1\nframes 1\ndt 0.01\nnodes 8\nstructure cube\n",
+            "expected `dt`",
+        ),
+        (
+            "gltf-replay 1\ndt 0\nframes 1\nnodes 8\nstructure cube\n",
+            "greater than 0",
+        ),
+        (
+            "gltf-replay 1\ndt 0.01\nframes 0\nnodes 8\nstructure cube\n",
+            "at least 1",
+        ),
+        (over_frames.as_str(), "above"),
+        (
+            "gltf-replay 1\ndt 0.01\nframes 1\nnodes 0\nstructure cube\n",
+            "nodes",
+        ),
+        (over_nodes.as_str(), "above"),
+        (
+            "gltf-replay 1\ndt 0.01\nframes 1\nnodes 8\nstructure ../cube\n",
+            "token",
+        ),
+        (long_structure.as_str(), "token"),
+        (
+            "gltf-replay 1\ndt 0.01\nframes +1\nnodes 8\nstructure cube\n",
+            "whole number",
+        ),
+        (
+            "gltf-replay 1\ndt 0.01\nframes 1\nnodes 8\nstructure cube\nextra\n",
+            "5 records",
+        ),
+        (
+            "gltf-replay 1\ndt 0.01\nframes 1\nnodes 8\nstructure cube\n\n",
+            "blank",
+        ),
+    ];
+    for (text, needle) in cases {
+        let err = parse_player_manifest(text).unwrap_err();
+        assert!(
+            err.contains(needle),
+            "{err} does not contain {needle} for {text:?}"
+        );
+    }
+    let missing_newline = "gltf-replay 1\ndt 0.01\nframes 1\nnodes 8\nstructure cube";
+    let parsed = parse_player_manifest(missing_newline).unwrap();
+    assert_eq!(parsed.frames, 1);
+    assert_eq!(parsed.structure, "cube");
+}
+
+#[test]
+fn exported_directories_round_trip_through_the_player_grammar() {
+    let single_material_bytes = MAX_TRIANGLES * (3 * 12 + 3 * 12 + 3 * 4);
+    let encoded = single_material_bytes.div_ceil(3) * 4;
+    assert!(
+        encoded + 2_000_000 <= MAX_FRAME_BYTES,
+        "a single-material frame at the triangle cap stays within the player's 32 MiB file cap"
+    );
+
+    let mut cfg = Config::default();
+    cfg.duration = 0.04;
+    let sim = Sim::new(cfg.clone());
+    let start = sim.pos.clone();
+    let exported = export_sim(Sim::new(cfg.clone()), false, DEFAULT_BEAM_RADIUS).unwrap();
+    let again = export_sim(Sim::new(cfg), false, DEFAULT_BEAM_RADIUS).unwrap();
+    assert_eq!(again.manifest, exported.manifest);
+    assert_eq!(again.frames, exported.frames);
+    assert_eq!(exported.structure, "cube");
+    assert_eq!(exported.frames.len(), 5);
+    let dir = scratch("grammar-cube");
+    write_gltf_replay(&dir, &exported).unwrap();
+    assert_directory_matches_manifest(&dir, &exported);
+    let first = decode(&exported.frames[0]);
+    for p in &start {
+        assert!(
+            has_point(&first.prims, f32_of(*p)),
+            "frame 0 is missing {p:?}"
+        );
+    }
+    let last = decode(exported.frames.last().unwrap());
+    let min_y = |d: &Decoded| {
+        d.prims
+            .iter()
+            .flat_map(|p| p.positions.iter().map(|v| v[1]))
+            .fold(f32::MAX, f32::min)
+    };
+    assert!(min_y(&last) < min_y(&first), "the cube did not fall");
+
+    let mut held = Config::default();
+    held.duration = 0.0;
+    let short = export_sim(Sim::new(held), false, DEFAULT_BEAM_RADIUS).unwrap();
+    assert_eq!(short.frames.len(), 1);
+    let stale = std::fs::read(dir.join("frame_000004.gltf")).unwrap();
+    write_gltf_replay(&dir, &short).unwrap();
+    assert_eq!(std::fs::read(dir.join("frame_000004.gltf")).unwrap(), stale);
+    let listed =
+        parse_player_manifest(&std::fs::read_to_string(dir.join("manifest.txt")).unwrap()).unwrap();
+    assert_eq!(listed.frames, 1);
+    assert_eq!(listed.structure, "cube");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("frame_000000.gltf")).unwrap(),
+        short.frames[0]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut text = String::from("bsn 1\nmaterial m stiffness 1 damping 0\n");
+    let mut points = Vec::new();
+    let mut index = 0;
+    for z in 0..3 {
+        for y in 0..3 {
+            for x in 0..3 {
+                text.push_str(&format!("node {index} {x} {y} {z} mass 1\n"));
+                points.push(Vec3::new(x as f64, y as f64, z as f64));
+                index += 1;
+            }
+        }
+    }
+    let body = body_text(&text);
+    let mut replay = Replay::new(0.01).unwrap();
+    replay.push(&points).unwrap();
+    let skin = export_replay(&replay, &body, false, DEFAULT_BEAM_RADIUS).unwrap();
+    assert_eq!(skin.structure, "skin");
+    assert_eq!(skin.nodes, 27);
+    let skin_dir = scratch("grammar-skin");
+    write_gltf_replay(&skin_dir, &skin).unwrap();
+    assert_directory_matches_manifest(&skin_dir, &skin);
+    let decoded = decode(&skin.frames[0]);
+    assert!(!has_point(&decoded.prims, [1.0, 1.0, 1.0]));
+    assert!(has_point(&decoded.prims, [0.0, 0.0, 0.0]));
+    let unique: std::collections::BTreeSet<_> = decoded
+        .prims
+        .iter()
+        .flat_map(|p| p.positions.iter().copied())
+        .map(|p| (p[0].to_bits(), p[1].to_bits(), p[2].to_bits()))
+        .collect();
+    assert_eq!(unique.len(), 26);
+    let _ = std::fs::remove_dir_all(&skin_dir);
+
+    let beams_body = two_node_body();
+    let mut beams = Replay::new(0.02).unwrap();
+    beams.push(&rest(&beams_body)).unwrap();
+    let beams_export = export_replay(&beams, &beams_body, true, DEFAULT_BEAM_RADIUS).unwrap();
+    assert_eq!(beams_export.structure, "beams");
+    assert_eq!(beams_export.nodes, 2);
+    let beams_dir = scratch("grammar-beams");
+    write_gltf_replay(&beams_dir, &beams_export).unwrap();
+    assert_directory_matches_manifest(&beams_dir, &beams_export);
+    assert_eq!(triangle_count(&decode(&beams_export.frames[0])), 8);
+    let _ = std::fs::remove_dir_all(&beams_dir);
 }
