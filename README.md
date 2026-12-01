@@ -32,6 +32,7 @@ cargo test --offline
 - [docs/DRIVE_FEEL.md](docs/DRIVE_FEEL.md): Why the car drives "like ice" (measure only).
 - [docs/CAD-FOLD.md](docs/CAD-FOLD.md): Sheet-metal fold of the Stage 8 rail, and its folding load.
 - [docs/FORMAT.md](docs/FORMAT.md): The `.bsn` format, versions 1, 2, 3 and 4.
+- [docs/GLTF.md](docs/GLTF.md): glTF 2.0 frames for Broadsword graphics v2.
 - [docs/M5-SOLVER.md](docs/M5-SOLVER.md): m5 design note: which higher-fidelity crash-zone solver.
 - [docs/NET.md](docs/NET.md): Lockstep net messages (n20-25a).
 - [docs/PERF_HOTSPOTS.md](docs/PERF_HOTSPOTS.md): Performance hot spots: the 3.6 run.
@@ -176,6 +177,20 @@ for 0.04 s, drops 8.044 mm and the `rpl` text loads back to the same bytes.
 four frames at 10 fps, is an H.264 MP4 of 1710 bytes; decoding it still shows the
 point. CI installs FFmpeg on the Windows runner. An image editor, a timeline and
 generated sound are not in this change.
+
+## glTF frames for graphics v2
+
+`crash-sim gltf` writes one glTF 2.0 file per output step. Broadsword graphics v2
+loads that file with `load_gltf` and shades it as metallic-roughness triangles.
+The command steps the same `Sim` as a CSV run and only reads positions afterwards,
+so the solver output is unchanged. Limits, the file layout and the Broadsword
+work that is still open are in [docs/GLTF.md](docs/GLTF.md).
+
+```
+cargo run --offline -- gltf --out out --duration 0.04
+cargo run --offline -- gltf --body scenarios/box.bsn --out out --duration 0.02 --dt 0.01 --substeps 10 --gravity 0
+cargo run --offline -- gltf --body scenarios/cube.bsn --replay crash.rpl --out out
+```
 
 ## Tearing and cutting
 

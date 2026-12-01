@@ -12,6 +12,7 @@ pub mod cad;
 pub mod car_contact;
 pub mod collide;
 pub mod format;
+pub mod gltf_export;
 pub mod input;
 pub mod menu;
 pub mod mesh;
