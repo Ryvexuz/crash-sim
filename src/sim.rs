@@ -141,6 +141,9 @@ pub(crate) struct DynamicsCheckpoint {
     yield_refused: Vec<usize>,
     car: Option<vehicle::Car>,
     first_contact_s: Option<f64>,
+    /// Opt-in debris, including the Rapier world once a group has shattered.
+    /// `None` on every body that has no `voronoi` line.
+    voronoi: Option<voronoi::State>,
 }
 
 pub struct Sim {
@@ -860,6 +863,7 @@ impl Sim {
             yield_refused: self.yield_refused.clone(),
             car: self.car.clone(),
             first_contact_s: self.first_contact_s,
+            voronoi: self.voronoi.clone(),
         }
     }
 
@@ -874,6 +878,7 @@ impl Sim {
         self.yield_refused.clone_from(&saved.yield_refused);
         self.car.clone_from(&saved.car);
         self.first_contact_s = saved.first_contact_s;
+        self.voronoi.clone_from(&saved.voronoi);
     }
 
     /// One complete substep: integrate (including contacts), breaks, yield, then unload.

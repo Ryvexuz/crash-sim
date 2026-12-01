@@ -20,6 +20,7 @@ pub struct DebrisChunk {
     pub mass: f64,
 }
 
+#[derive(Clone)]
 pub(super) enum State {
     Waiting { nodes: Vec<usize>, seeds: u32 },
     Live(Debris),
@@ -37,10 +38,53 @@ pub(super) struct Debris {
     t: f64,
 }
 
+impl Clone for Debris {
+    fn clone(&self) -> Self {
+        Self {
+            world: clone_world(&self.world),
+            handles: self.handles.clone(),
+            masses: self.masses.clone(),
+            nodes: self.nodes.clone(),
+            frozen: self.frozen.clone(),
+            chunks: self.chunks,
+            mass: self.mass,
+            t: self.t,
+        }
+    }
+}
+
+/// The pipelines are scratch rebuilt on every step. The sets they step are the
+/// snapshot a refused substep has to put back.
+fn clone_world(world: &PhysicsWorld) -> PhysicsWorld {
+    PhysicsWorld {
+        gravity: world.gravity,
+        integration_parameters: world.integration_parameters,
+        physics_pipeline: PhysicsPipeline::new(),
+        collision_pipeline: CollisionPipeline::new(),
+        islands: world.islands.clone(),
+        broad_phase: world.broad_phase.clone(),
+        narrow_phase: world.narrow_phase.clone(),
+        bodies: world.bodies.clone(),
+        colliders: world.colliders.clone(),
+        // This world never inserts a joint. A fresh empty set is that state.
+        impulse_joints: ImpulseJointSet::new(),
+        multibody_joints: world.multibody_joints.clone(),
+        soft_bodies: world.soft_bodies.clone(),
+        ccd_solver: world.ccd_solver.clone(),
+    }
+}
+
 pub(super) fn prepare(body: &Body) -> Result<Option<State>, String> {
     let Some(spec) = &body.voronoi else {
         return Ok(None);
     };
+    if !(3..=crate::format::MAX_VORONOI_SEEDS).contains(&spec.seeds) {
+        return Err(format!(
+            "voronoi seeds {} must be from 3 to {}",
+            spec.seeds,
+            crate::format::MAX_VORONOI_SEEDS
+        ));
+    }
     let group = body
         .groups
         .iter()
@@ -194,6 +238,12 @@ fn freeze(sim: &mut Sim, nodes: &[usize], frozen: &[Vec3]) {
     for (i, beam) in sim.beams.iter().enumerate() {
         if nodes.contains(&beam.a) || nodes.contains(&beam.b) {
             sim.broken[i] = true;
+        }
+    }
+    // A weld into the group would keep pulling after the nodes are pinned.
+    for weld in &mut sim.welds {
+        if nodes.contains(&weld.a) || nodes.contains(&weld.b) {
+            weld.torn = true;
         }
     }
 }
@@ -454,6 +504,108 @@ fn polygon_centroid(poly: &[(f64, f64)]) -> (f64, f64) {
         (sx / k, sy / k)
     } else {
         (cx / (3.0 * a), cy / (3.0 * a))
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_test {
+    use super::*;
+    use crate::format::parse;
+    use crate::Config;
+
+    fn wall() -> String {
+        "bsn 4\n\
+material m stiffness 100 damping 0 fail_force 20\n\
+node 0 0 1 0 mass 1\n\
+node 1 0.05 1 0 mass 1\n\
+node 2 0 1.4 0 mass 1\n\
+node 3 0.05 1.4 0 mass 1\n\
+node 4 0 1 0.4 mass 1\n\
+node 5 0.05 1 0.4 mass 1\n\
+node 6 0 1.4 0.4 mass 1\n\
+node 7 0.05 1.4 0.4 mass 1\n\
+beam 0 1 m\n\
+beam 0 2 m\n\
+beam 0 4 m\n\
+beam 1 3 m\n\
+beam 1 5 m\n\
+beam 2 3 m\n\
+beam 2 6 m\n\
+beam 3 7 m\n\
+beam 4 5 m\n\
+beam 4 6 m\n\
+beam 5 7 m\n\
+beam 6 7 m\n\
+group wall 0 1 2 3 4 5 6 7\n\
+voronoi wall seeds 4\n"
+            .to_string()
+    }
+
+    fn stretched() -> Sim {
+        let mut sim = Sim::from_body(
+            Config {
+                duration: 1.0,
+                dt: 0.01,
+                substeps: 1,
+                gravity: 9.81,
+                tilt: false,
+                drop_height: 0.0,
+                ..Config::default()
+            },
+            &parse(&wall()).unwrap(),
+        )
+        .unwrap();
+        sim.pos[2].y = 1.8;
+        sim
+    }
+
+    fn bits(v: Vec3) -> [u64; 3] {
+        [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+    }
+
+    fn same_chunks(a: &[DebrisChunk], b: &[DebrisChunk]) {
+        assert_eq!(a.len(), b.len());
+        for (c, d) in a.iter().zip(b) {
+            assert_eq!(bits(c.position), bits(d.position));
+            assert_eq!(bits(c.velocity), bits(d.velocity));
+            assert_eq!(c.mass.to_bits(), d.mass.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_restored_substep_matches_one_that_was_not_discarded() {
+        let mut discarded = stretched();
+        let mut once = stretched();
+        let h = discarded.cfg.dt;
+        let saved = discarded.dynamics_checkpoint();
+        discarded.substep(1, h);
+        assert_eq!(discarded.shatter(), Some((0.01, 4, 8.0)));
+        assert_ne!(discarded.pos[2].y.to_bits(), 1.8f64.to_bits());
+        discarded.restore_dynamics(&saved);
+        assert!(discarded.shatter().is_none());
+        assert_eq!(discarded.pos[2].y.to_bits(), 1.8f64.to_bits());
+        assert_eq!(discarded.broken, once.broken);
+        discarded.substep(1, h);
+        once.substep(1, h);
+        for i in 0..discarded.pos.len() {
+            assert_eq!(bits(discarded.pos[i]), bits(once.pos[i]), "node {i}");
+            assert_eq!(bits(discarded.vel[i]), bits(once.vel[i]), "node {i}");
+        }
+        assert_eq!(discarded.shatter(), once.shatter());
+        assert_eq!(discarded.broken, once.broken);
+        same_chunks(&discarded.debris_chunks(), &once.debris_chunks());
+
+        let saved = discarded.dynamics_checkpoint();
+        let before = discarded.debris_chunks();
+        discarded.substep(1, h);
+        discarded.restore_dynamics(&saved);
+        same_chunks(&discarded.debris_chunks(), &before);
+        discarded.substep(1, h);
+        once.substep(1, h);
+        same_chunks(&discarded.debris_chunks(), &once.debris_chunks());
+        for i in 0..discarded.pos.len() {
+            assert_eq!(bits(discarded.pos[i]), bits(once.pos[i]), "node {i}");
+        }
     }
 }
 

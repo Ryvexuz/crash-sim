@@ -128,6 +128,54 @@ fn without_the_line_there_is_no_debris() {
 }
 
 #[test]
+fn a_weld_into_the_group_is_torn_and_stops_pulling() {
+    let mut text = wall(true);
+    text = text.replace("beam 0 1 m\n", "node 8 3 2 3 mass 1\nbeam 0 1 m\n");
+    text = text.replace(
+        "group wall",
+        "weld 8 0 strength 50 stiffness 1000\ngroup wall",
+    );
+    let mut sim = stretched(&text);
+    sim.advance();
+    assert!(sim.welds[0].torn, "the weld into the group is still live");
+    let h = sim.cfg.dt;
+    let g = sim.cfg.gravity;
+    let v = sim.vel[8];
+    let p = sim.pos[8];
+    // Torn weld, no beam on this node: the next substep is gravity only.
+    let expected_v = crash_sim::vec3::Vec3::new(v.x, v.y - g * h, v.z);
+    let expected_p = crash_sim::vec3::Vec3::new(
+        p.x + expected_v.x * h,
+        p.y + expected_v.y * h,
+        p.z + expected_v.z * h,
+    );
+    sim.advance();
+    assert_eq!(sim.pos[8].x.to_bits(), expected_p.x.to_bits());
+    assert_eq!(sim.pos[8].y.to_bits(), expected_p.y.to_bits());
+    assert_eq!(sim.pos[8].z.to_bits(), expected_p.z.to_bits());
+    assert_eq!(sim.vel[8].x.to_bits(), expected_v.x.to_bits());
+    assert_eq!(sim.vel[8].y.to_bits(), expected_v.y.to_bits());
+    assert_eq!(sim.vel[8].z.to_bits(), expected_v.z.to_bits());
+}
+
+#[test]
+fn a_direct_seed_count_outside_the_parser_is_refused() {
+    let mut body = parse(&wall(true)).unwrap();
+    body.voronoi.as_mut().unwrap().seeds = 0;
+    let err = match Sim::from_body(cfg(), &body) {
+        Err(err) => err,
+        Ok(_) => panic!("seeds 0 was accepted"),
+    };
+    assert!(err.contains("seeds 0"), "{err}");
+    body.voronoi.as_mut().unwrap().seeds = 10000;
+    let err = match Sim::from_body(cfg(), &body) {
+        Err(err) => err,
+        Ok(_) => panic!("seeds 10000 was accepted"),
+    };
+    assert!(err.contains("seeds 10000"), "{err}");
+}
+
+#[test]
 fn voronoi_line_round_trips_and_is_refused_when_it_is_wrong() {
     let text = wall(true);
     let body = parse(&text).unwrap();
