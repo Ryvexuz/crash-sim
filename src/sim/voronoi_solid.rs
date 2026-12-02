@@ -1,12 +1,13 @@
 //! Interior 3D Voronoi cells, clipped to the convex hull of a group's nodes.
 //!
 //! Seeds are the R3 sequence. Each cell is the hull cut by the perpendicular
-//! bisectors of the other seeds. The clip is half-space intersection in this
-//! file: no Voronoi crate is linked. `meshless_voronoi`'s `rug` and `malachite`
-//! backends are LGPL, and `voronoid` is not used.
+//! bisectors of the other seeds. The clip keeps the mesh: a halfspace cuts the
+//! existing faces and closes the hole with the cut polygon. It does not throw
+//! the points back into an incremental hull. `meshless_voronoi`'s `rug` and
+//! `malachite` backends are LGPL, and `voronoid` is not used.
 
 use crate::vec3::Vec3;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_SEEDS: u32 = 16;
 /// Root of x^4 = x + 1, the R3 constant (Martin Roberts).
@@ -21,6 +22,7 @@ pub(crate) struct Cell {
     pub inertia: [f64; 6],
 }
 
+#[derive(Debug)]
 enum SolidError {
     NonFinite,
     Degenerate,
@@ -162,6 +164,17 @@ fn pull_inside(hull: &Solid, outside: Vec3) -> Vec3 {
     hull.center + (outside - hull.center) * (lo * 0.95)
 }
 
+/// A point this close to a plane, relative to the body's extent, is on the plane.
+/// A real cut of the wall is centimetres off the plane, so this does not swallow one.
+fn plane_tol(scale: f64) -> f64 {
+    1e-9 * scale
+}
+
+/// Bound on the absolute error of a scalar triple product of edges of length `scale`.
+fn orient_tol(scale: f64) -> f64 {
+    1e-9 * scale * scale * scale
+}
+
 fn convex_hull(input: &[Vec3], scale_hint: Option<f64>) -> Result<Solid, SolidError> {
     if input.iter().any(|p| !finite(*p)) {
         return Err(SolidError::NonFinite);
@@ -171,7 +184,7 @@ fn convex_hull(input: &[Vec3], scale_hint: Option<f64>) -> Result<Solid, SolidEr
         return Err(SolidError::Degenerate);
     }
     let mut pts = input.to_vec();
-    dedup(&mut pts, 1e-12 * hinted);
+    dedup(&mut pts, plane_tol(hinted));
     if pts.len() < 4 {
         return Err(SolidError::Degenerate);
     }
@@ -179,32 +192,350 @@ fn convex_hull(input: &[Vec3], scale_hint: Option<f64>) -> Result<Solid, SolidEr
     if !(scale.is_finite() && scale > 0.0) {
         return Err(SolidError::Degenerate);
     }
-    let tet = initial_tet(&pts, scale)?;
-    let interior = (pts[tet[0]] + pts[tet[1]] + pts[tet[2]] + pts[tet[3]]) * 0.25;
-    let mut faces = vec![
-        orient(tet[0], tet[1], tet[2], interior, &pts, scale)?,
-        orient(tet[0], tet[2], tet[3], interior, &pts, scale)?,
-        orient(tet[0], tet[3], tet[1], interior, &pts, scale)?,
-        orient(tet[1], tet[3], tet[2], interior, &pts, scale)?,
-    ];
-    let mut alive = vec![true; 4];
-    for i in 0..pts.len() {
-        if tet.contains(&i) {
+    let faces = supporting_faces(&pts, scale)?;
+    finish_solid(pts, faces, scale)
+}
+
+fn supporting_faces(pts: &[Vec3], scale: f64) -> Result<Vec<[usize; 3]>, SolidError> {
+    let tol = orient_tol(scale);
+    let mut seen: BTreeSet<Vec<usize>> = BTreeSet::new();
+    let mut faces = Vec::new();
+    let n = pts.len();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            for k in (j + 1)..n {
+                let nrm = (pts[j] - pts[i]).cross(pts[k] - pts[i]);
+                if nrm.length() <= plane_tol(scale) * scale {
+                    continue;
+                }
+                let mut pos = false;
+                let mut neg = false;
+                let mut coplanar = vec![i, j, k];
+                for t in 0..n {
+                    if t == i || t == j || t == k {
+                        continue;
+                    }
+                    let o = nrm.dot(pts[t] - pts[i]);
+                    if !o.is_finite() {
+                        return Err(SolidError::NonFinite);
+                    }
+                    if o > tol {
+                        pos = true;
+                    } else if o < -tol {
+                        neg = true;
+                    } else {
+                        coplanar.push(t);
+                    }
+                    if pos && neg {
+                        break;
+                    }
+                }
+                if pos && neg {
+                    continue;
+                }
+                coplanar.sort_unstable();
+                coplanar.dedup();
+                if !seen.insert(coplanar.clone()) {
+                    continue;
+                }
+                let outward = if pos { -nrm } else { nrm };
+                faces.extend(face_triangles(pts, &coplanar, outward, scale)?);
+            }
+        }
+    }
+    if faces.is_empty() || !euler_closed(&faces) {
+        return Err(SolidError::Degenerate);
+    }
+    Ok(faces)
+}
+
+fn face_triangles(
+    pts: &[Vec3],
+    coplanar: &[usize],
+    outward: Vec3,
+    scale: f64,
+) -> Result<Vec<[usize; 3]>, SolidError> {
+    let Some(normal) = outward.normalized() else {
+        return Err(SolidError::Degenerate);
+    };
+    let (u, v) = plane_axes(normal);
+    let mut flat = Vec::with_capacity(coplanar.len());
+    for &idx in coplanar {
+        let d = pts[idx] - pts[coplanar[0]];
+        flat.push((d.dot(u), d.dot(v), idx));
+    }
+    let ring = hull_2d(&flat);
+    if ring.len() < 3 {
+        return Ok(Vec::new());
+    }
+    let mut ring = ring;
+    let a = pts[ring[0]];
+    let b = pts[ring[1]];
+    let c = pts[ring[2]];
+    if (b - a).cross(c - a).dot(normal) < 0.0 {
+        ring.reverse();
+    }
+    let mut tris = Vec::new();
+    for i in 1..ring.len() - 1 {
+        let tri = [ring[0], ring[i], ring[i + 1]];
+        let area = (pts[tri[1]] - pts[tri[0]])
+            .cross(pts[tri[2]] - pts[tri[0]])
+            .length();
+        if area > plane_tol(scale) * scale {
+            tris.push(tri);
+        }
+    }
+    Ok(tris)
+}
+
+fn plane_axes(normal: Vec3) -> (Vec3, Vec3) {
+    let ax = normal.x.abs();
+    let ay = normal.y.abs();
+    let az = normal.z.abs();
+    let tangent = if ax <= ay && ax <= az {
+        Vec3::new(0.0, -normal.z, normal.y)
+    } else if ay <= az {
+        Vec3::new(-normal.z, 0.0, normal.x)
+    } else {
+        Vec3::new(-normal.y, normal.x, 0.0)
+    };
+    let u = tangent.normalized().unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+    let v = normal.cross(u);
+    let v = v.normalized().unwrap_or(Vec3::new(0.0, 1.0, 0.0));
+    (u, v)
+}
+
+fn hull_2d(pts: &[(f64, f64, usize)]) -> Vec<usize> {
+    if pts.len() < 3 {
+        return pts.iter().map(|p| p.2).collect();
+    }
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+    });
+    let cross = |o: &(f64, f64, usize), a: &(f64, f64, usize), b: &(f64, f64, usize)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let mut lower = Vec::new();
+    for pt in &p {
+        while lower.len() >= 2 && cross(&lower[lower.len() - 2], &lower[lower.len() - 1], pt) <= 0.0
+        {
+            lower.pop();
+        }
+        lower.push(*pt);
+    }
+    let mut upper = Vec::new();
+    for pt in p.iter().rev() {
+        while upper.len() >= 2 && cross(&upper[upper.len() - 2], &upper[upper.len() - 1], pt) <= 0.0
+        {
+            upper.pop();
+        }
+        upper.push(*pt);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower.into_iter().map(|pt| pt.2).collect()
+}
+
+fn clip_halfspace(solid: &Solid, n: Vec3, offset: f64) -> Result<Solid, SolidError> {
+    let Some(normal) = n.normalized() else {
+        return Err(SolidError::Degenerate);
+    };
+    let tol = plane_tol(solid.scale);
+    // -1 outside, 0 on the plane, 1 inside the kept halfspace.
+    let mut class = Vec::with_capacity(solid.verts.len());
+    for v in &solid.verts {
+        let d = normal.dot(*v) - offset;
+        if !d.is_finite() {
+            return Err(SolidError::NonFinite);
+        }
+        class.push(if d > tol {
+            -1
+        } else if d < -tol {
+            1
+        } else {
+            0
+        });
+    }
+    if class.iter().all(|&c| c != -1) {
+        return Ok(solid.clone_geom());
+    }
+    if class.iter().all(|&c| c == -1) {
+        return Err(SolidError::EmptyCell);
+    }
+
+    let mut verts = Vec::new();
+    let mut remap = vec![None; solid.verts.len()];
+    for (i, &c) in class.iter().enumerate() {
+        if c != -1 {
+            remap[i] = Some(verts.len());
+            verts.push(solid.verts[i]);
+        }
+    }
+    let mut cuts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut faces = Vec::new();
+    for face in &solid.faces {
+        let poly = clip_triangle(
+            solid, face, &class, &remap, &mut verts, &mut cuts, normal, offset,
+        )?;
+        for i in 1..poly.len().saturating_sub(1) {
+            let tri = [poly[0], poly[i], poly[i + 1]];
+            if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
+                faces.push(tri);
+            }
+        }
+    }
+    cap_hole(&mut faces)?;
+    finish_solid(verts, faces, solid.scale).map_err(|err| match err {
+        SolidError::Degenerate => SolidError::EmptyCell,
+        other => other,
+    })
+}
+
+fn clip_triangle(
+    solid: &Solid,
+    face: &[usize; 3],
+    class: &[i8],
+    remap: &[Option<usize>],
+    verts: &mut Vec<Vec3>,
+    cuts: &mut BTreeMap<(usize, usize), usize>,
+    normal: Vec3,
+    offset: f64,
+) -> Result<Vec<usize>, SolidError> {
+    let mut poly = Vec::new();
+    for k in 0..3 {
+        let a = face[k];
+        let b = face[(k + 1) % 3];
+        let a_in = class[a] != -1;
+        let b_in = class[b] != -1;
+        if a_in && b_in {
+            push_idx(&mut poly, remap[b].ok_or(SolidError::Degenerate)?);
+        } else if a_in && !b_in {
+            push_idx(
+                &mut poly,
+                cut_vertex(solid, a, b, class, remap, verts, cuts, normal, offset)?,
+            );
+        } else if !a_in && b_in {
+            push_idx(
+                &mut poly,
+                cut_vertex(solid, a, b, class, remap, verts, cuts, normal, offset)?,
+            );
+            push_idx(&mut poly, remap[b].ok_or(SolidError::Degenerate)?);
+        }
+    }
+    if poly.first() == poly.last() && poly.len() > 1 {
+        poly.pop();
+    }
+    Ok(poly)
+}
+
+fn cut_vertex(
+    solid: &Solid,
+    a: usize,
+    b: usize,
+    class: &[i8],
+    remap: &[Option<usize>],
+    verts: &mut Vec<Vec3>,
+    cuts: &mut BTreeMap<(usize, usize), usize>,
+    normal: Vec3,
+    offset: f64,
+) -> Result<usize, SolidError> {
+    let key = if a < b { (a, b) } else { (b, a) };
+    if let Some(&id) = cuts.get(&key) {
+        return Ok(id);
+    }
+    let (keep, drop) = if class[a] != -1 { (a, b) } else { (b, a) };
+    let id = if class[keep] == 0 {
+        remap[keep].ok_or(SolidError::Degenerate)?
+    } else {
+        let da = normal.dot(solid.verts[keep]) - offset;
+        let db = normal.dot(solid.verts[drop]) - offset;
+        let denom = da - db;
+        if !denom.is_finite() || denom == 0.0 {
+            return Err(SolidError::NonFinite);
+        }
+        let t = (da / denom).clamp(0.0, 1.0);
+        let p = solid.verts[keep] + (solid.verts[drop] - solid.verts[keep]) * t;
+        if !finite(p) {
+            return Err(SolidError::NonFinite);
+        }
+        if (p - solid.verts[keep]).length() <= plane_tol(solid.scale) {
+            remap[keep].ok_or(SolidError::Degenerate)?
+        } else {
+            let id = verts.len();
+            verts.push(p);
+            id
+        }
+    };
+    cuts.insert(key, id);
+    Ok(id)
+}
+
+fn push_idx(poly: &mut Vec<usize>, idx: usize) {
+    if poly.last() != Some(&idx) {
+        poly.push(idx);
+    }
+}
+
+/// The clipped faces leave one open loop. Close it with the cut polygon.
+fn cap_hole(faces: &mut Vec<[usize; 3]>) -> Result<(), SolidError> {
+    let mut dir: BTreeMap<(usize, usize), u8> = BTreeMap::new();
+    for face in faces.iter() {
+        for k in 0..3 {
+            let edge = (face[k], face[(k + 1) % 3]);
+            *dir.entry(edge).or_insert(0) += 1;
+        }
+    }
+    let mut next: BTreeMap<usize, usize> = BTreeMap::new();
+    for (&(a, b), &count) in &dir {
+        if count != 1 {
+            return Err(SolidError::Degenerate);
+        }
+        if dir.contains_key(&(b, a)) {
             continue;
         }
-        add_point(i, &pts, &mut faces, &mut alive, interior, scale)?;
+        if next.insert(b, a).is_some() {
+            return Err(SolidError::Degenerate);
+        }
     }
-    let faces: Vec<[usize; 3]> = faces
-        .into_iter()
-        .zip(alive)
-        .filter_map(|(f, live)| live.then_some(f))
-        .collect();
-    if !closed(&faces) {
+    if next.is_empty() {
+        return Ok(());
+    }
+    let start = *next.keys().next().ok_or(SolidError::Degenerate)?;
+    let mut ring = vec![start];
+    let mut cur = next[&start];
+    while cur != start {
+        if ring.len() > next.len() {
+            return Err(SolidError::Degenerate);
+        }
+        ring.push(cur);
+        cur = *next.get(&cur).ok_or(SolidError::Degenerate)?;
+    }
+    if ring.len() != next.len() || ring.len() < 3 {
+        return Err(SolidError::Degenerate);
+    }
+    // `next` already walks opposite the kept faces, so the cap meets them
+    // along each cut edge. Reversing it would glue the cap on with the same winding.
+    for i in 1..ring.len() - 1 {
+        faces.push([ring[0], ring[i], ring[i + 1]]);
+    }
+    Ok(())
+}
+
+fn finish_solid(
+    verts: Vec<Vec3>,
+    mut faces: Vec<[usize; 3]>,
+    scale: f64,
+) -> Result<Solid, SolidError> {
+    if !euler_closed(&faces) {
         return Err(SolidError::Degenerate);
     }
     let mut solid = Solid {
-        verts: pts,
-        faces,
+        verts,
+        faces: faces.clone(),
         scale,
         center: Vec3::ZERO,
         volume: 0.0,
@@ -212,208 +543,59 @@ fn convex_hull(input: &[Vec3], scale_hint: Option<f64>) -> Result<Solid, SolidEr
     };
     solid.fill_properties()?;
     if solid.volume < 0.0 {
-        for face in &mut solid.faces {
+        for face in &mut faces {
             face.swap(1, 2);
         }
+        solid.faces = faces;
         solid.fill_properties()?;
     }
     if !(solid.volume.is_finite() && solid.volume > 1e-12 * scale * scale * scale) {
         return Err(SolidError::Degenerate);
     }
+    if !euler_closed(&solid.faces) || !opposite_windings(&solid.faces) {
+        return Err(SolidError::Degenerate);
+    }
     Ok(solid)
 }
 
-fn clip_halfspace(solid: &Solid, n: Vec3, offset: f64) -> Result<Solid, SolidError> {
-    let eps = 1e-9 * solid.scale;
-    let mut side = Vec::with_capacity(solid.verts.len());
-    for v in &solid.verts {
-        let d = n.dot(*v) - offset;
-        if !d.is_finite() {
-            return Err(SolidError::NonFinite);
-        }
-        side.push(d);
-    }
-    let mut kept = Vec::new();
-    for (i, v) in solid.verts.iter().enumerate() {
-        if side[i] <= eps {
-            kept.push(*v);
-        }
-    }
-    let mut edges = BTreeSet::new();
-    for face in &solid.faces {
-        for k in 0..3 {
-            let a = face[k];
-            let b = face[(k + 1) % 3];
-            let key = if a < b { (a, b) } else { (b, a) };
-            edges.insert(key);
-        }
-    }
-    for (a, b) in edges {
-        let (da, db) = (side[a], side[b]);
-        let crosses = (da > eps && db < -eps) || (db > eps && da < -eps);
-        if !crosses {
-            continue;
-        }
-        let denom = da - db;
-        if !denom.is_finite() || denom == 0.0 {
-            return Err(SolidError::NonFinite);
-        }
-        let t = (da / denom).clamp(0.0, 1.0);
-        let p = solid.verts[a] + (solid.verts[b] - solid.verts[a]) * t;
-        if !finite(p) {
-            return Err(SolidError::NonFinite);
-        }
-        kept.push(p);
-    }
-    if kept.len() < 4 {
-        return Err(SolidError::EmptyCell);
-    }
-    convex_hull(&kept, Some(solid.scale)).map_err(|err| match err {
-        SolidError::Degenerate => SolidError::EmptyCell,
-        other => other,
-    })
-}
-
-fn initial_tet(pts: &[Vec3], scale: f64) -> Result<[usize; 4], SolidError> {
-    let mut i1 = 1usize;
-    let mut best = 0.0;
-    for i in 1..pts.len() {
-        let d = (pts[i] - pts[0]).length();
-        if d > best {
-            best = d;
-            i1 = i;
-        }
-    }
-    if best <= 1e-12 * scale {
-        return Err(SolidError::Degenerate);
-    }
-    let axis = pts[i1] - pts[0];
-    let mut i2 = 0usize;
-    let mut best_area = 0.0;
-    for i in 0..pts.len() {
-        if i == 0 || i == i1 {
-            continue;
-        }
-        let area = axis.cross(pts[i] - pts[0]).length();
-        if area > best_area {
-            best_area = area;
-            i2 = i;
-        }
-    }
-    if best_area <= 1e-12 * scale * scale {
-        return Err(SolidError::Degenerate);
-    }
-    let nrm = axis.cross(pts[i2] - pts[0]);
-    let mut i3 = 0usize;
-    let mut best_vol = 0.0;
-    for i in 0..pts.len() {
-        if i == 0 || i == i1 || i == i2 {
-            continue;
-        }
-        let vol = nrm.dot(pts[i] - pts[0]).abs();
-        if vol > best_vol {
-            best_vol = vol;
-            i3 = i;
-        }
-    }
-    if best_vol <= 1e-12 * scale * scale * scale {
-        return Err(SolidError::Degenerate);
-    }
-    Ok([0, i1, i2, i3])
-}
-
-fn orient(
-    i: usize,
-    j: usize,
-    k: usize,
-    interior: Vec3,
-    pts: &[Vec3],
-    scale: f64,
-) -> Result<[usize; 3], SolidError> {
-    let a = pts[i];
-    let b = pts[j];
-    let c = pts[k];
-    let n = (b - a).cross(c - a);
-    if n.length() <= 1e-18 * scale * scale {
-        return Err(SolidError::Degenerate);
-    }
-    if n.dot(interior - a) > 0.0 {
-        Ok([i, k, j])
-    } else {
-        Ok([i, j, k])
-    }
-}
-
-fn add_point(
-    index: usize,
-    pts: &[Vec3],
-    faces: &mut Vec<[usize; 3]>,
-    alive: &mut Vec<bool>,
-    interior: Vec3,
-    scale: f64,
-) -> Result<(), SolidError> {
-    let p = pts[index];
-    let eps = 1e-12 * scale * scale * scale;
-    let mut visible = Vec::new();
-    for (fi, face) in faces.iter().enumerate() {
-        if !alive[fi] {
-            continue;
-        }
-        let a = pts[face[0]];
-        let b = pts[face[1]];
-        let c = pts[face[2]];
-        let vol = (b - a).cross(c - a).dot(p - a);
-        if !vol.is_finite() {
-            return Err(SolidError::NonFinite);
-        }
-        if vol > eps {
-            visible.push(fi);
-        }
-    }
-    if visible.is_empty() {
-        return Ok(());
-    }
-    let mut directed = BTreeSet::new();
-    for &fi in &visible {
-        let f = faces[fi];
-        directed.insert((f[0], f[1]));
-        directed.insert((f[1], f[2]));
-        directed.insert((f[2], f[0]));
-    }
-    let horizon: Vec<(usize, usize)> = directed
-        .iter()
-        .copied()
-        .filter(|&(a, b)| !directed.contains(&(b, a)))
-        .collect();
-    if horizon.len() < 3 {
-        return Err(SolidError::Degenerate);
-    }
-    for &fi in &visible {
-        alive[fi] = false;
-    }
-    for (a, b) in horizon {
-        let tri = orient(a, b, index, interior, pts, scale)?;
-        faces.push(tri);
-        alive.push(true);
-    }
-    Ok(())
-}
-
-fn closed(faces: &[[usize; 3]]) -> bool {
-    let mut edges = BTreeSet::new();
-    let mut count = 0u32;
+/// Each directed edge appears once, and the neighbouring face uses it backwards.
+fn opposite_windings(faces: &[[usize; 3]]) -> bool {
+    let mut dir: BTreeMap<(usize, usize), u8> = BTreeMap::new();
     for face in faces {
         for k in 0..3 {
+            *dir.entry((face[k], face[(k + 1) % 3])).or_insert(0) += 1;
+        }
+    }
+    dir.iter()
+        .all(|(&(a, b), &count)| count == 1 && dir.get(&(b, a)) == Some(&1))
+}
+
+/// A triangular mesh of a convex body: every edge in two faces, and V - E + F = 2.
+fn euler_closed(faces: &[[usize; 3]]) -> bool {
+    if faces.is_empty() {
+        return false;
+    }
+    let mut verts = BTreeSet::new();
+    let mut edges: BTreeMap<(usize, usize), u8> = BTreeMap::new();
+    for face in faces {
+        if face[0] == face[1] || face[1] == face[2] || face[2] == face[0] {
+            return false;
+        }
+        for k in 0..3 {
+            verts.insert(face[k]);
             let a = face[k];
             let b = face[(k + 1) % 3];
             let key = if a < b { (a, b) } else { (b, a) };
-            if !edges.insert(key) {
-                count += 1;
-            }
+            *edges.entry(key).or_insert(0) += 1;
         }
     }
-    // Each undirected edge is inserted once and found again once.
-    count == edges.len() as u32 && !faces.is_empty()
+    if edges.values().any(|&c| c != 2) {
+        return false;
+    }
+    let v = verts.len() as i64;
+    let e = edges.len() as i64;
+    let f = faces.len() as i64;
+    v - e + f == 2
 }
 
 impl Solid {
@@ -651,6 +833,15 @@ mod tests {
                 cell.inertia[k]
             );
         }
+    }
+
+    #[test]
+    fn a_cube_cut_in_half_keeps_half_its_volume() {
+        let pts = corners(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0));
+        let hull = convex_hull(&pts, None).unwrap();
+        let cut = clip_halfspace(&hull, Vec3::new(1.0, 0.0, 0.0), 0.5).unwrap();
+        assert!(euler_closed(&cut.faces), "the cut is not a closed mesh");
+        assert!(rel(cut.volume - 0.5, 0.5) < 1e-9, "vol {}", cut.volume);
     }
 
     #[test]
