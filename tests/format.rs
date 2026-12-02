@@ -317,6 +317,7 @@ fn random_body(rng: &mut Rng) -> Body {
         planes,
         welds: Vec::new(),
         cuts: Vec::new(),
+        seams: Vec::new(),
         voronoi: None,
     }
 }
@@ -1005,6 +1006,9 @@ mod v3;
 
 #[path = "format/fracture.rs"]
 mod fracture_format;
+
+#[path = "format/halve.rs"]
+mod halve_format;
 
 #[test]
 fn refuse_car_sections_out_of_order() {

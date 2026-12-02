@@ -67,3 +67,5 @@ The CSV column `broken_beams` counts severed beams. A torn weld is not a beam an
 ## Tests
 
 `tests/fracture.rs` and `tests/format/fracture.rs`. The energy and momentum checks use dyadic masses, stiffnesses and speeds and compare values bit for bit inside one run. Two runs of the same cut are compared the same way. Nothing pins a hash that Windows and Linux would have to share.
+
+A `seam` line, judged after the cuts, can open that section into two halves (side impact, pole, rollover, pulling apart). With no seam the pass is not entered. See [halve.md](halve.md).

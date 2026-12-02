@@ -1,8 +1,10 @@
 mod fracture;
+mod halve;
 mod unload;
 mod voronoi;
 
 pub use fracture::{Cut, FractureEvent, FractureKind, Weld};
+pub use halve::{split_events_text, SplitEvent};
 pub use voronoi::DebrisChunk;
 
 use super::*;
@@ -138,6 +140,8 @@ pub(crate) struct DynamicsCheckpoint {
     breaks: Vec<BreakEvent>,
     welds: Vec<fracture::Weld>,
     fractures: Vec<FractureEvent>,
+    seams: Vec<halve::Seam>,
+    splits: Vec<SplitEvent>,
     yield_refused: Vec<usize>,
     car: Option<vehicle::Car>,
     first_contact_s: Option<f64>,
@@ -191,6 +195,11 @@ pub struct Sim {
     pub welds: Vec<Weld>,
     /// Stationary blades. Empty unless the file has `cut` lines.
     pub cuts: Vec<Cut>,
+    /// Seams. Empty unless the file has `seam` lines. A body without one never
+    /// enters the halve pass.
+    seams: Vec<halve::Seam>,
+    /// Splits recorded by the halve pass, in file order of the seams that opened.
+    pub splits: Vec<SplitEvent>,
     /// Force fractures, weld tears and cuts, in the order the passes record them.
     pub fractures: Vec<FractureEvent>,
     /// The wheels, for a sim built by `Sim::from_car` from a body with wheels; None otherwise.
@@ -311,6 +320,8 @@ impl Sim {
             breaks: Vec::new(),
             welds: Vec::new(),
             cuts: Vec::new(),
+            seams: Vec::new(),
+            splits: Vec::new(),
             fractures: Vec::new(),
             car: None,
             gravity_tilt: 0.0,
@@ -396,6 +407,7 @@ impl Sim {
         // else here: an empty weld list keeps `beams` as the slice the check sees.
         let welds = fracture::welds_from_body(body, &built.pos)?;
         let cuts = fracture::cuts_from_body(body)?;
+        let seams = halve::seams_from_body(&body.seams, &built.pos, &built.mass)?;
         let combined = if welds.is_empty() {
             None
         } else {
@@ -522,6 +534,8 @@ impl Sim {
             breaks: Vec::new(),
             welds,
             cuts,
+            seams,
+            splits: Vec::new(),
             fractures: Vec::new(),
             car,
             gravity_tilt: 0.0,
@@ -768,6 +782,12 @@ impl Sim {
         fracture::apply_cuts(self, substep, h)
     }
 
+    /// Open any seam whose section has failed. Returns how many seams opened.
+    /// A body with no `seam` line returns 0 and does not read a node velocity.
+    pub fn apply_halves(&mut self, substep: u32, h: f64) -> usize {
+        halve::apply(self, substep, h)
+    }
+
     /// The explicit weld kick `integrate` runs before the structural step.
     pub fn kick_welds(&mut self, h: f64) {
         fracture::kick(self, h);
@@ -860,6 +880,8 @@ impl Sim {
             breaks: self.breaks.clone(),
             welds: self.welds.clone(),
             fractures: self.fractures.clone(),
+            seams: self.seams.clone(),
+            splits: self.splits.clone(),
             yield_refused: self.yield_refused.clone(),
             car: self.car.clone(),
             first_contact_s: self.first_contact_s,
@@ -875,6 +897,8 @@ impl Sim {
         self.breaks.clone_from(&saved.breaks);
         self.welds.clone_from(&saved.welds);
         self.fractures.clone_from(&saved.fractures);
+        self.seams.clone_from(&saved.seams);
+        self.splits.clone_from(&saved.splits);
         self.yield_refused.clone_from(&saved.yield_refused);
         self.car.clone_from(&saved.car);
         self.first_contact_s = saved.first_contact_s;
@@ -904,6 +928,10 @@ impl Sim {
         }
         if !self.cuts.is_empty() {
             fracture::apply_cuts(self, substep, h);
+        }
+        // No seam: this returns before it reads a node. Existing files take that path.
+        if !self.seams.is_empty() {
+            halve::apply(self, substep, h);
         }
         if self.voronoi.is_some() {
             voronoi::after_passes(self, substep, h);

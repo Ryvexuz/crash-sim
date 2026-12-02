@@ -131,6 +131,7 @@ pub fn compile(editor: &Editor, spec: &Spec<'_>) -> Result<Coupled, String> {
             planes: Vec::new(),
             welds: Vec::new(),
             cuts: Vec::new(),
+            seams: Vec::new(),
             voronoi: None,
         },
     };

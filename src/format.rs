@@ -1,7 +1,8 @@
 //! The `.bsn` text format (versions 1, 2, 3 and 4): a node-beam body, from version 2 a car on
 //! it (wheels, suspension, tyres, controls), from version 3 solids and the tetrahedra made
 //! of them (docs/M5-SOLVER.md section 9), and from version 4 spot welds, cutting blades
-//! (docs/physics/fracture.md), and an optional Voronoi debris region
+//! (docs/physics/fracture.md), an optional seam that can halve the body
+//! (docs/physics/halve.md), and an optional Voronoi debris region
 //! (docs/physics/voronoi.md), as data. The grammar is in docs/FORMAT.md. The
 //! parser is strict: every malformed input is a `ParseError` naming the line (and the column
 //! when a token is at fault), never a silent default.
@@ -16,8 +17,8 @@ use std::fmt;
 
 /// The newest version this parser reads. Every older version still loads: version 2 only adds
 /// the car sections, version 3 only the `solid` and `tet` lines, and version 4 the `weld`,
-/// `cut`, and `voronoi` lines, so one parser reads all four, and a file may not use a line newer
-/// than its version (docs/FORMAT.md, "Versions").
+/// `cut`, `seam`, and `voronoi` lines, so one parser reads all four, and a file may not use a line
+/// newer than its version (docs/FORMAT.md, "Versions").
 pub const VERSION: u32 = 4;
 
 /// The most `weld` lines a body may have. A car's spot welds are numbered in the thousands;
@@ -164,6 +165,51 @@ pub struct Blade {
     pub energy: f64,
 }
 
+/// How a version-4 seam halves a body. The numbers are the file's. See docs/physics/halve.md.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeamMode {
+    /// Tensile section force pulls the two sides apart.
+    Pull,
+    /// Lateral impact spends kinetic energy along the seam normal.
+    Side,
+    /// A narrow pole severs the members that cross the seam.
+    Pole,
+    /// Tension after the two sides have rolled at least a right angle.
+    Roll,
+}
+
+impl SeamMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeamMode::Pull => "pull",
+            SeamMode::Side => "side",
+            SeamMode::Pole => "pole",
+            SeamMode::Roll => "roll",
+        }
+    }
+}
+
+/// One seam (version 4). `through` and `normal` are stored as written. Pole fields
+/// are zero unless `mode` is `Pole`. `strength` is zero for side and pole; `energy`
+/// is zero for pull and roll.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeamLine {
+    pub mode: SeamMode,
+    pub through: Vec3,
+    pub normal: Vec3,
+    /// Newtons, > 0 for pull and roll. Zero otherwise.
+    pub strength: f64,
+    /// Joules, > 0 for side and pole. Zero otherwise.
+    pub energy: f64,
+    pub pole0: Vec3,
+    pub pole1: Vec3,
+    /// Metres, > 0 for a pole. Zero otherwise.
+    pub radius: f64,
+}
+
+/// The most `seam` lines a body may have.
+pub const MAX_SEAMS: usize = 16;
+
 /// One opt-in Voronoi fracture of a named group. Absent on `Body` means the body never
 /// shatters into debris. See docs/physics/voronoi.md.
 #[derive(Clone, Debug, PartialEq)]
@@ -280,6 +326,8 @@ pub struct Body {
     pub welds: Vec<SpotWeld>,
     /// Version 4: cutting blades, in file order.
     pub cuts: Vec<Blade>,
+    /// Version 4: seams that can halve the body, in file order. Empty unless the file opts in.
+    pub seams: Vec<SeamLine>,
     /// Version 4: at most one. The group is shattered into rigid debris after a fracture
     /// in that group. None on every current scenario and both NHTSA cars.
     pub voronoi: Option<VoronoiRegion>,
@@ -521,7 +569,7 @@ fn positive(t: &Toks, col: usize, what: &str, v: f64) -> Result<(), ParseError> 
 }
 
 /// The line keywords in the order they must come.
-const SECTIONS: [&str; 15] = [
+const SECTIONS: [&str; 16] = [
     "material",
     "solid",
     "node",
@@ -529,6 +577,7 @@ const SECTIONS: [&str; 15] = [
     "tet",
     "weld",
     "cut",
+    "seam",
     "group",
     "voronoi",
     "velocity",
@@ -546,7 +595,7 @@ const CAR_SECTIONS: [&str; 4] = ["wheel", "suspension", "tyre", "controls"];
 const SOLID_SECTIONS: [&str; 2] = ["solid", "tet"];
 
 /// Keywords a version 1, 2 or 3 file may not use.
-const FAILURE_SECTIONS: [&str; 3] = ["weld", "cut", "voronoi"];
+const FAILURE_SECTIONS: [&str; 4] = ["weld", "cut", "seam", "voronoi"];
 
 fn section_rank(keyword: &str) -> Option<usize> {
     SECTIONS.iter().position(|k| *k == keyword)
@@ -607,6 +656,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         tets: Vec::new(),
         welds: Vec::new(),
         cuts: Vec::new(),
+        seams: Vec::new(),
         voronoi: None,
         groups: Vec::new(),
         velocities: Vec::new(),
@@ -672,7 +722,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
             None => {
                 return Err(t.err(
                     Some(kc),
-                    format!("unknown keyword `{kw}` (expected material, solid, node, beam, tet, weld, cut, group, voronoi, velocity, wheel, suspension, tyre, controls or plane)"),
+                    format!("unknown keyword `{kw}` (expected material, solid, node, beam, tet, weld, cut, seam, group, voronoi, velocity, wheel, suspension, tyre, controls or plane)"),
                 ));
             }
         };
@@ -686,7 +736,7 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
         if this_rank < rank {
             return Err(t.err(
                 Some(kc),
-                format!("`{kw}` after a later section: lines come in the order material, solid, node, beam, tet, weld, cut, group, voronoi, velocity, wheel, suspension, tyre, controls, plane"),
+                format!("`{kw}` after a later section: lines come in the order material, solid, node, beam, tet, weld, cut, seam, group, voronoi, velocity, wheel, suspension, tyre, controls, plane"),
             ));
         }
         rank = this_rank;
@@ -961,6 +1011,16 @@ pub fn parse(text: &str) -> Result<Body, ParseError> {
                 let cut = parse_cut(&mut t)?;
                 body.cuts.push(cut);
             }
+            "seam" => {
+                if body.seams.len() >= MAX_SEAMS {
+                    return Err(t.err(
+                        Some(kc),
+                        format!("too many seams: a body has at most {MAX_SEAMS} (MAX_SEAMS)"),
+                    ));
+                }
+                let seam = parse_seam(&mut t, &body)?;
+                body.seams.push(seam);
+            }
             _ => {
                 let point = t.vec3("plane point")?;
                 let normal = t.vec3("plane normal")?;
@@ -1067,6 +1127,97 @@ fn parse_weld(
         stiffness,
         damping,
     })
+}
+
+/// `seam pull|roll through x y z normal nx ny nz strength F`
+/// `seam side through x y z normal nx ny nz energy U`
+/// `seam pole x1 y1 z1 x2 y2 z2 radius r energy U through x y z normal nx ny nz`
+fn parse_seam(t: &mut Toks, body: &Body) -> Result<SeamLine, ParseError> {
+    let mode = parse_seam_mode(t)?;
+    let (pole0, pole1, radius, energy_first) = if mode == SeamMode::Pole {
+        let p0 = t.vec3("pole start")?;
+        let p1 = t.vec3("pole end")?;
+        if (p1 - p0).length() == 0.0 {
+            let col = t.items.get(2).map(|p| p.0);
+            return Err(t.err(col, "pole has zero length".into()));
+        }
+        let (_, radius) = t.positive_field("radius", "radius")?;
+        let (_, energy) = t.positive_field("energy", "energy")?;
+        (p0, p1, radius, energy)
+    } else {
+        (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0)
+    };
+    t.keyword("through")?;
+    let through = t.vec3("seam point")?;
+    t.keyword("normal")?;
+    let normal = t.vec3("seam normal")?;
+    if normal.x == 0.0 && normal.y == 0.0 && normal.z == 0.0 {
+        return Err(t.err(None, "seam normal is the zero vector".into()));
+    }
+    let (strength, energy) = match mode {
+        SeamMode::Pull | SeamMode::Roll => {
+            let (_, strength) = t.positive_field("strength", "strength")?;
+            (strength, 0.0)
+        }
+        SeamMode::Side => {
+            let (_, energy) = t.positive_field("energy", "energy")?;
+            (0.0, energy)
+        }
+        SeamMode::Pole => (0.0, energy_first),
+    };
+    t.done()?;
+    seam_divides(t, body, through, normal)?;
+    Ok(SeamLine {
+        mode,
+        through,
+        normal,
+        strength,
+        energy,
+        pole0,
+        pole1,
+        radius,
+    })
+}
+
+fn parse_seam_mode(t: &mut Toks) -> Result<SeamMode, ParseError> {
+    let (c, word) = t.next("seam mode")?;
+    match word {
+        "pull" => Ok(SeamMode::Pull),
+        "side" => Ok(SeamMode::Side),
+        "pole" => Ok(SeamMode::Pole),
+        "roll" => Ok(SeamMode::Roll),
+        _ => Err(t.err(
+            Some(c),
+            format!("unknown seam mode `{word}` (expected pull, side, pole or roll)"),
+        )),
+    }
+}
+
+/// Both sides nonempty, and at least one beam or weld joins them.
+fn seam_divides(t: &Toks, body: &Body, through: Vec3, normal: Vec3) -> Result<(), ParseError> {
+    let sign = |id: u32| {
+        let p = body.nodes[body.node_index(id).expect("node id")].pos;
+        (p - through).dot(normal) < 0.0
+    };
+    let mut n_b = 0usize;
+    for n in &body.nodes {
+        if sign(n.id) {
+            n_b += 1;
+        }
+    }
+    if n_b == 0 || n_b == body.nodes.len() {
+        return Err(t.err(
+            None,
+            "seam does not divide the body: one side has no node".into(),
+        ));
+    }
+    let crosses = |a: u32, b: u32| sign(a) != sign(b);
+    let beam = body.beams.iter().any(|b| crosses(b.a, b.b));
+    let weld = body.welds.iter().any(|w| crosses(w.a, w.b));
+    if !beam && !weld {
+        return Err(t.err(None, "seam has no beam or weld across it".into()));
+    }
+    Ok(())
 }
 
 /// `cut <x1> <y1> <z1> <x2> <y2> <z2> radius <r> energy <U>` (version 4).
@@ -1548,7 +1699,8 @@ fn yes_no(b: bool) -> &'static str {
 }
 
 /// The canonical text of a body (the one `parse` reads back to an equal body). The header is
-/// the lowest version that holds the body: `bsn 4` with a weld or a cut, else `bsn 3` with a
+/// the lowest version that holds the body: `bsn 4` with a weld, a cut, a seam or a voronoi
+/// line, else `bsn 3` with a
 /// solid or a tet, else `bsn 2` with car sections, else `bsn 1`. A beam's rest length is written
 /// only when it is not exactly the distance between its nodes. Panics if the body is not one
 /// `parse` could produce (a beam naming a missing node, for example).
@@ -1559,7 +1711,10 @@ pub fn write(body: &Body) -> String {
         || !body.tyres.is_empty()
         || body.controls.is_some();
     let has_solids = !body.solids.is_empty() || !body.tets.is_empty();
-    let has_failure = !body.welds.is_empty() || !body.cuts.is_empty() || body.voronoi.is_some();
+    let has_failure = !body.welds.is_empty()
+        || !body.cuts.is_empty()
+        || !body.seams.is_empty()
+        || body.voronoi.is_some();
     let version = if has_failure {
         4
     } else if has_solids {
@@ -1628,6 +1783,48 @@ pub fn write(body: &Body) -> String {
             "cut {} {} {} {} {} {} radius {} energy {}\n",
             c.p0.x, c.p0.y, c.p0.z, c.p1.x, c.p1.y, c.p1.z, c.radius, c.energy
         ));
+    }
+    for seam in &body.seams {
+        match seam.mode {
+            SeamMode::Pole => s.push_str(&format!(
+                "seam pole {} {} {} {} {} {} radius {} energy {} through {} {} {} normal {} {} {}\n",
+                seam.pole0.x,
+                seam.pole0.y,
+                seam.pole0.z,
+                seam.pole1.x,
+                seam.pole1.y,
+                seam.pole1.z,
+                seam.radius,
+                seam.energy,
+                seam.through.x,
+                seam.through.y,
+                seam.through.z,
+                seam.normal.x,
+                seam.normal.y,
+                seam.normal.z
+            )),
+            SeamMode::Side => s.push_str(&format!(
+                "seam side through {} {} {} normal {} {} {} energy {}\n",
+                seam.through.x,
+                seam.through.y,
+                seam.through.z,
+                seam.normal.x,
+                seam.normal.y,
+                seam.normal.z,
+                seam.energy
+            )),
+            SeamMode::Pull | SeamMode::Roll => s.push_str(&format!(
+                "seam {} through {} {} {} normal {} {} {} strength {}\n",
+                seam.mode.as_str(),
+                seam.through.x,
+                seam.through.y,
+                seam.through.z,
+                seam.normal.x,
+                seam.normal.y,
+                seam.normal.z,
+                seam.strength
+            )),
+        }
     }
     for g in &body.groups {
         s.push_str(&format!("group {}", g.name));
