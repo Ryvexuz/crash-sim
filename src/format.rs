@@ -29,8 +29,8 @@ pub const MAX_WELDS: usize = 100_000;
 /// The next line past this is refused.
 pub const MAX_CUTS: usize = 10_000;
 
-/// How many Voronoi seeds one `voronoi` line may ask for. Three is the smallest diagram
-/// spade will build here. Sixteen keeps the clip cheap. A body has at most one such line.
+/// How many Voronoi seeds one `voronoi` line may ask for. Three is the smallest count the
+/// line accepts. Sixteen keeps the half-space clip cheap. A body has at most one such line.
 pub const MAX_VORONOI_SEEDS: u32 = 16;
 
 /// The smallest rest volume (m^3) a `tet` may have: 1 mm^3 (inclusive). A tet below it is

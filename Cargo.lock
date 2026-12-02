@@ -198,7 +198,6 @@ dependencies = [
  "ruststep",
  "serde_json",
  "sha2",
- "spade",
  "truck-meshalgo",
  "truck-modeling",
  "truck-polymesh",

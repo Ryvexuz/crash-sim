@@ -1,16 +1,16 @@
 //! Opt-in Voronoi debris on top of the fracture layer.
 //!
 //! A body with no `voronoi` line never enters this module. When one does, the first
-//! strain break, force fracture, or cut of a beam inside that group builds a prismatic
-//! Voronoi diagram of the group's box with spade (MIT OR Apache-2.0) and hands the
-//! chunks to Rapier rigid bodies (Apache-2.0). The group's nodes are then held where
-//! they were. See docs/physics/voronoi.md.
+//! strain break, force fracture, or cut of a beam inside that group partitions the
+//! convex hull of that group's nodes into 3D Voronoi cells and hands the chunks to
+//! Rapier rigid bodies (Apache-2.0). The group's nodes are then held where they were.
+//! See docs/physics/voronoi.md.
 
+use super::voronoi_solid;
 use super::Sim;
 use crate::format::Body;
 use crate::vec3::Vec3;
 use rapier3d::prelude::*;
-use spade::{DelaunayTriangulation, Point2, Triangulation};
 
 /// One rigid chunk, read back from the debris world.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,6 +18,17 @@ pub struct DebrisChunk {
     pub position: Vec3,
     pub velocity: Vec3,
     pub mass: f64,
+}
+
+/// Mass properties of one cell at the shatter, in f64. `center` is the volume
+/// centroid then, not the chunk's later pose. `inertia` is about that centroid
+/// in world axes: Ixx, Iyy, Izz, Ixy, Ixz, Iyz.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebrisFragment {
+    pub center: Vec3,
+    pub mass: f64,
+    pub volume: f64,
+    pub inertia: [f64; 6],
 }
 
 #[derive(Clone)]
@@ -31,6 +42,7 @@ pub(super) struct Debris {
     world: PhysicsWorld,
     handles: Vec<RigidBodyHandle>,
     masses: Vec<f64>,
+    fragments: Vec<DebrisFragment>,
     nodes: Vec<usize>,
     frozen: Vec<Vec3>,
     chunks: u32,
@@ -44,6 +56,7 @@ impl Clone for Debris {
             world: clone_world(&self.world),
             handles: self.handles.clone(),
             masses: self.masses.clone(),
+            fragments: self.fragments.clone(),
             nodes: self.nodes.clone(),
             frozen: self.frozen.clone(),
             chunks: self.chunks,
@@ -168,6 +181,14 @@ impl Sim {
             .collect()
     }
 
+    /// Cell mass properties from the shatter, empty until it has fired.
+    pub fn debris_fragments(&self) -> Vec<DebrisFragment> {
+        match &self.voronoi {
+            Some(State::Live(debris)) => debris.fragments.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The shatter, if it has happened: time, chunk count, and the f64 mass handed over.
     pub fn shatter(&self) -> Option<(f64, u32, f64)> {
         match &self.voronoi {
@@ -250,32 +271,44 @@ fn freeze(sim: &mut Sim, nodes: &[usize], frozen: &[Vec3]) {
 
 fn shatter(sim: &Sim, nodes: &[usize], seeds: u32, t: f64, h: f64) -> Result<Debris, String> {
     let points: Vec<Vec3> = nodes.iter().map(|&i| sim.pos[i]).collect();
-    let (thin, u_axis, v_axis, bounds) = box_axes(&points)?;
-    let (u0, u1, v0, v1, t0, t1) = bounds;
-    let sites = seeds_in(seeds, u0, u1, v0, v1);
-    let cells = voronoi_cells(&sites, u0, u1, v0, v1)?;
-    let mut areas = Vec::with_capacity(cells.len());
-    for cell in &cells {
-        let a = polygon_area(cell);
-        if !(a.is_finite() && a > 1.0e-12) {
-            return Err("a Voronoi cell clipped to nothing".into());
-        }
-        areas.push(a);
+    let cells = voronoi_solid::partition(&points, seeds)?;
+    if cells.len() != seeds as usize {
+        return Err(format!(
+            "Voronoi built {} cells for {seeds} seeds",
+            cells.len()
+        ));
     }
-    let area_sum: f64 = areas.iter().sum();
     let group_mass: f64 = nodes.iter().map(|&i| sim.mass[i]).sum();
-    let mut momentum = Vec3::ZERO;
-    let mut mass_check = 0.0;
-    for &i in nodes {
-        momentum = momentum + sim.vel[i] * sim.mass[i];
-        mass_check += sim.mass[i];
-    }
-    let _ = mass_check;
-    let com_v = if group_mass > 0.0 {
-        momentum * (1.0 / group_mass)
-    } else {
+    if !(group_mass.is_finite() && group_mass > 0.0) {
         return Err("the Voronoi group has no mass".into());
-    };
+    }
+    let mut momentum = Vec3::ZERO;
+    for &i in nodes {
+        momentum += sim.vel[i] * sim.mass[i];
+    }
+    let com_v = momentum * (1.0 / group_mass);
+    let vol_sum: f64 = cells.iter().map(|c| c.volume).sum();
+    if !(vol_sum.is_finite() && vol_sum > 0.0) {
+        return Err("the Voronoi group has no volume".into());
+    }
+    let mut masses = Vec::with_capacity(cells.len());
+    let mut assigned = 0.0;
+    for cell in &cells {
+        let mass = group_mass * (cell.volume / vol_sum);
+        assigned += mass;
+        masses.push(mass);
+    }
+    let drift = group_mass - assigned;
+    let largest = masses
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    masses[largest] += drift;
+    if masses.iter().any(|m| !(m.is_finite() && *m > 0.0)) {
+        return Err("a Voronoi cell clipped to nothing".into());
+    }
 
     let mut world = PhysicsWorld::new();
     world.integration_parameters.dt = h as f32;
@@ -297,214 +330,86 @@ fn shatter(sim: &Sim, nodes: &[usize], seeds: u32, t: f64, h: f64) -> Result<Deb
     }
 
     let mut handles = Vec::with_capacity(cells.len());
-    let mut masses = Vec::with_capacity(cells.len());
-    for (cell, area) in cells.iter().zip(&areas) {
-        let mass = group_mass * (area / area_sum);
-        let (cu, cv) = polygon_centroid(cell);
-        let center = compose(thin, 0.5 * (t0 + t1), u_axis, cu, v_axis, cv);
-        let mut local = Vec::new();
-        for &(u, v) in cell {
-            for thin_v in [t0, t1] {
-                let p = compose(thin, thin_v, u_axis, u, v_axis, v);
-                local.push(Vector::new(
-                    (p.x - center.x) as f32,
-                    (p.y - center.y) as f32,
-                    (p.z - center.z) as f32,
-                ));
+    let mut fragments = Vec::with_capacity(cells.len());
+    for (cell, &mass) in cells.iter().zip(&masses) {
+        let density = mass / cell.volume;
+        let mut local = Vec::with_capacity(cell.vertices.len());
+        for p in &cell.vertices {
+            let q = Vector::new(
+                (p.x - cell.center.x) as f32,
+                (p.y - cell.center.y) as f32,
+                (p.z - cell.center.z) as f32,
+            );
+            if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) {
+                return Err("a Voronoi cell clipped to nothing".into());
             }
+            local.push(q);
+        }
+        let inertia = [
+            (cell.inertia[0] * density) as f32,
+            (cell.inertia[1] * density) as f32,
+            (cell.inertia[2] * density) as f32,
+            (cell.inertia[3] * density) as f32,
+            (cell.inertia[4] * density) as f32,
+            (cell.inertia[5] * density) as f32,
+        ];
+        if inertia.iter().any(|v| !v.is_finite()) || !(mass as f32).is_finite() {
+            return Err("a Voronoi cell clipped to nothing".into());
+        }
+        let matrix = Matrix::from_cols(
+            Vector::new(inertia[0], inertia[3], inertia[4]),
+            Vector::new(inertia[3], inertia[1], inertia[5]),
+            Vector::new(inertia[4], inertia[5], inertia[2]),
+        );
+        let props =
+            MassProperties::with_inertia_matrix(Vector::new(0.0, 0.0, 0.0), mass as f32, matrix);
+        if !props.mass().is_finite()
+            || !props.principal_inertia().x.is_finite()
+            || !props.principal_inertia().y.is_finite()
+            || !props.principal_inertia().z.is_finite()
+        {
+            return Err("a Voronoi cell has no convex hull".into());
         }
         let Some(hull) = ColliderBuilder::convex_hull(&local) else {
-            return Err("a Voronoi prism has no convex hull".into());
+            return Err("a Voronoi cell has no convex hull".into());
         };
-        let collider = hull.mass(mass as f32).friction(0.5).restitution(0.0);
+        let collider = hull.mass_properties(props).friction(0.5).restitution(0.0);
         let body = RigidBodyBuilder::dynamic()
             .translation(Vector::new(
-                center.x as f32,
-                center.y as f32,
-                center.z as f32,
+                cell.center.x as f32,
+                cell.center.y as f32,
+                cell.center.z as f32,
             ))
             .linvel(Vector::new(com_v.x as f32, com_v.y as f32, com_v.z as f32))
             .can_sleep(false);
         let (handle, _) = world.insert(body, collider);
         handles.push(handle);
-        masses.push(mass);
+        fragments.push(DebrisFragment {
+            center: cell.center,
+            mass,
+            volume: cell.volume,
+            inertia: [
+                cell.inertia[0] * density,
+                cell.inertia[1] * density,
+                cell.inertia[2] * density,
+                cell.inertia[3] * density,
+                cell.inertia[4] * density,
+                cell.inertia[5] * density,
+            ],
+        });
     }
     world.step();
     Ok(Debris {
         world,
         handles,
         masses,
+        fragments,
         nodes: nodes.to_vec(),
         frozen: points,
         chunks: seeds,
         mass: group_mass,
         t,
     })
-}
-
-fn box_axes(
-    points: &[Vec3],
-) -> Result<(usize, usize, usize, (f64, f64, f64, f64, f64, f64)), String> {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in points {
-        let c = [p.x, p.y, p.z];
-        for k in 0..3 {
-            lo[k] = lo[k].min(c[k]);
-            hi[k] = hi[k].max(c[k]);
-        }
-    }
-    let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-    if ext.iter().any(|e| !e.is_finite()) {
-        return Err("the Voronoi group is not finite".into());
-    }
-    let thin = (0..3).min_by(|&a, &b| ext[a].total_cmp(&ext[b])).unwrap();
-    let axes: Vec<usize> = (0..3).filter(|&k| k != thin).collect();
-    let (u_axis, v_axis) = (axes[0], axes[1]);
-    if ext[u_axis] < 1.0e-6 || ext[v_axis] < 1.0e-6 {
-        return Err("the Voronoi group has no face area".into());
-    }
-    if ext[thin] < 1.0e-9 {
-        return Err("the Voronoi group has no thickness".into());
-    }
-    Ok((
-        thin,
-        u_axis,
-        v_axis,
-        (
-            lo[u_axis], hi[u_axis], lo[v_axis], hi[v_axis], lo[thin], hi[thin],
-        ),
-    ))
-}
-
-/// R2 sequence in the face rectangle, inset by 5% so every seed is inside the box.
-fn seeds_in(n: u32, u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<(f64, f64)> {
-    const PLASTIC: f64 = 1.324717957244746;
-    let a1 = 1.0 / PLASTIC;
-    let a2 = 1.0 / (PLASTIC * PLASTIC);
-    let du = u1 - u0;
-    let dv = v1 - v0;
-    (0..n)
-        .map(|i| {
-            let s = (0.5 + a1 * i as f64).rem_euclid(1.0);
-            let t = (0.5 + a2 * i as f64).rem_euclid(1.0);
-            let u = u0 + du * (0.05 + 0.9 * s);
-            let v = v0 + dv * (0.05 + 0.9 * t);
-            (u, v)
-        })
-        .collect()
-}
-
-fn voronoi_cells(
-    sites: &[(f64, f64)],
-    u0: f64,
-    u1: f64,
-    v0: f64,
-    v1: f64,
-) -> Result<Vec<Vec<(f64, f64)>>, String> {
-    let pts: Vec<Point2<f64>> = sites.iter().map(|&(u, v)| Point2::new(u, v)).collect();
-    let tri = DelaunayTriangulation::<Point2<f64>>::bulk_load(pts)
-        .map_err(|e| format!("spade refused the Voronoi seeds: {e}"))?;
-    let rect = vec![(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
-    let mut cells = Vec::new();
-    for vertex in tri.vertices() {
-        let p = vertex.position();
-        let mut poly = rect.clone();
-        for edge in vertex.out_edges() {
-            let q = edge.to().position();
-            poly = clip_half(&poly, p.x, p.y, q.x, q.y);
-        }
-        if poly.len() < 3 {
-            return Err("a Voronoi cell clipped to nothing".into());
-        }
-        cells.push(poly);
-    }
-    if cells.len() != sites.len() {
-        return Err(format!(
-            "spade returned {} cells for {} seeds",
-            cells.len(),
-            sites.len()
-        ));
-    }
-    Ok(cells)
-}
-
-fn clip_half(poly: &[(f64, f64)], ax: f64, ay: f64, bx: f64, by: f64) -> Vec<(f64, f64)> {
-    if poly.is_empty() {
-        return Vec::new();
-    }
-    let mx = 0.5 * (ax + bx);
-    let my = 0.5 * (ay + by);
-    let dx = bx - ax;
-    let dy = by - ay;
-    let side = |x: f64, y: f64| (x - mx) * dx + (y - my) * dy;
-    let mut out = Vec::new();
-    let n = poly.len();
-    for i in 0..n {
-        let (x1, y1) = poly[i];
-        let (x2, y2) = poly[(i + 1) % n];
-        let f1 = side(x1, y1);
-        let f2 = side(x2, y2);
-        let in1 = f1 <= 0.0;
-        let in2 = f2 <= 0.0;
-        if in1 && in2 {
-            out.push((x2, y2));
-        } else if in1 && !in2 {
-            if let Some(p) = cross(x1, y1, x2, y2, f1, f2) {
-                out.push(p);
-            }
-        } else if !in1 && in2 {
-            if let Some(p) = cross(x1, y1, x2, y2, f1, f2) {
-                out.push(p);
-            }
-            out.push((x2, y2));
-        }
-    }
-    out
-}
-
-fn cross(x1: f64, y1: f64, x2: f64, y2: f64, f1: f64, f2: f64) -> Option<(f64, f64)> {
-    let den = f1 - f2;
-    if den == 0.0 {
-        return None;
-    }
-    let t = f1 / den;
-    Some((x1 + (x2 - x1) * t, y1 + (y2 - y1) * t))
-}
-
-fn polygon_area(poly: &[(f64, f64)]) -> f64 {
-    let mut a = 0.0;
-    let n = poly.len();
-    for i in 0..n {
-        let (x1, y1) = poly[i];
-        let (x2, y2) = poly[(i + 1) % n];
-        a += x1 * y2 - x2 * y1;
-    }
-    (a * 0.5).abs()
-}
-
-fn polygon_centroid(poly: &[(f64, f64)]) -> (f64, f64) {
-    let mut a = 0.0;
-    let mut cx = 0.0;
-    let mut cy = 0.0;
-    let n = poly.len();
-    for i in 0..n {
-        let (x1, y1) = poly[i];
-        let (x2, y2) = poly[(i + 1) % n];
-        let c = x1 * y2 - x2 * y1;
-        a += c;
-        cx += (x1 + x2) * c;
-        cy += (y1 + y2) * c;
-    }
-    if a == 0.0 {
-        let k = n as f64;
-        let (sx, sy) = poly
-            .iter()
-            .fold((0.0, 0.0), |(sx, sy), &(x, y)| (sx + x, sy + y));
-        (sx / k, sy / k)
-    } else {
-        (cx / (3.0 * a), cy / (3.0 * a))
-    }
 }
 
 #[cfg(test)]
@@ -607,12 +512,4 @@ voronoi wall seeds 4\n"
             assert_eq!(bits(discarded.pos[i]), bits(once.pos[i]), "node {i}");
         }
     }
-}
-
-fn compose(thin: usize, thin_v: f64, u_axis: usize, u: f64, v_axis: usize, v: f64) -> Vec3 {
-    let mut c = [0.0; 3];
-    c[thin] = thin_v;
-    c[u_axis] = u;
-    c[v_axis] = v;
-    Vec3::new(c[0], c[1], c[2])
 }

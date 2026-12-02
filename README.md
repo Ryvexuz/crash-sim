@@ -216,7 +216,7 @@ energy along the cut can pay the fracture energy. Files that set none of these,
 including both NHTSA cars, run as before. No threshold was fitted to Accent or Rio.
 The blade does not push, welds have no shear, and nothing here is a validated crash test.
 
-A `voronoi` line, still opt-in and still version 4, waits for one of those failures inside a named group and then hands that group to rigid chunks. The diagram is spade (MIT OR Apache-2.0). The chunks are Rapier rigid bodies, which this crate already links. The write-up is [docs/physics/voronoi.md](docs/physics/voronoi.md). A file without the line does not enter that pass.
+A `voronoi` line, still opt-in and still version 4, waits for one of those failures inside a named group and then cuts the convex hull of that group's nodes into 3D Voronoi cells. The clip is in this crate. The chunks are Rapier rigid bodies, which this crate already links, with the cell's volume, mass, and inertia. The write-up is [docs/physics/voronoi.md](docs/physics/voronoi.md). A file without the line does not enter that pass.
 
 ## Pulse comparison
 

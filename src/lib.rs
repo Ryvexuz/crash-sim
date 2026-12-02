@@ -54,8 +54,8 @@ pub use format::{Body, ParseError};
 pub use physics::*;
 pub use runner::*;
 pub use sim::{
-    split_events_text, Beam, BreakEvent, Config, Cut, DebrisChunk, FractureEvent, FractureKind,
-    Sample, Sim, SplitEvent, Weld,
+    split_events_text, Beam, BreakEvent, Config, Cut, DebrisChunk, DebrisFragment, FractureEvent,
+    FractureKind, Sample, Sim, SplitEvent, Weld,
 };
 
 pub(crate) use collide::Plane;
