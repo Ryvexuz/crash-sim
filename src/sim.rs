@@ -2,10 +2,11 @@ mod fracture;
 mod halve;
 mod unload;
 mod voronoi;
+mod voronoi_solid;
 
 pub use fracture::{Cut, FractureEvent, FractureKind, Weld};
 pub use halve::{split_events_text, SplitEvent};
-pub use voronoi::DebrisChunk;
+pub use voronoi::{DebrisChunk, DebrisFragment};
 
 use super::*;
 
